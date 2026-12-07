@@ -136,6 +136,37 @@ def build_parser() -> argparse.ArgumentParser:
         "less the space and earth outlines (use: --eliminate iss)",
     )
 
+    co = sub.add_parser(
+        "collect",
+        help="save short chunks of the feed at intervals, for labelling (runs no model)",
+    )
+    co.add_argument(
+        "source", nargs="?", help="YouTube URL or video file (default: the live feed in the config)"
+    )
+    co.add_argument(
+        "--out", default="data/collected", help="where chunks go (default: data/collected)"
+    )
+    co.add_argument(
+        "--chunk-seconds", type=float, default=5.0, help="length of a chunk (default: 5)"
+    )
+    co.add_argument(
+        "--every-seconds", type=float, default=60.0, help="one chunk this often (default: 60)"
+    )
+    co.add_argument("--max-chunks", type=int, help="stop after this many chunks")
+    co.add_argument("--profile", help="TOML profile to apply over the defaults (for the feed URL)")
+    co.add_argument(
+        "--progress-json", action="store_true", help="also print progress events as JSON lines"
+    )
+
+    pl = sub.add_parser(
+        "prelabel",
+        help="give a folder of stills its first labels from a region model, to be corrected",
+    )
+    pl.add_argument("folder", help="a folder of stills made in Relabel (it has a labels.json)")
+    pl.add_argument("--weights", default="best_map_model.pth", help="region model weights")
+    pl.add_argument("--second-weights", help=SECOND_HELP)
+    pl.add_argument("--profile", help="TOML profile to apply over the defaults")
+
     sub.add_parser("app", help="open the point-and-click app")
 
     cfg = sub.add_parser("config", help="print the effective V2 configuration as JSON")
@@ -157,6 +188,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_train(args)
         if args.command == "masks":
             return _cmd_masks(args)
+        if args.command == "collect":
+            return _cmd_collect(args)
+        if args.command == "prelabel":
+            return _cmd_prelabel(args)
         if args.command == "app":
             from uapd.app import main as app_main
 
@@ -308,6 +343,46 @@ def _cmd_masks(args: argparse.Namespace) -> int:
         f"outlined, {totals['kept_boxes']} left as boxes. "
         f"Contact sheets: {args.out}/{automask.REVIEW_FOLDER}"
     )
+    return 0
+
+
+def _cmd_collect(args: argparse.Namespace) -> int:
+    from uapd.runtime.collect import CollectSettings, run_collect
+
+    config = Config.load(args.profile) if args.profile else Config()
+    settings = CollectSettings(
+        source=args.source or config.source.live_url,
+        out=Path(args.out),
+        chunk_seconds=args.chunk_seconds,
+        every_seconds=args.every_seconds,
+        max_chunks=args.max_chunks,
+    )
+    run_collect(settings, machine=args.progress_json)
+    return 0
+
+
+def _cmd_prelabel(args: argparse.Namespace) -> int:
+    from uapd.labels import LabelError
+    from uapd.labels.prelabel import SOURCE_MODEL, prelabel_folder
+    from uapd.regions import load_region_model
+
+    config = Config.load(args.profile) if args.profile else Config()
+    model = load_region_model(args.weights, config.regions)
+    if args.second_weights:
+        from uapd.regions.combined import CombinedRegionModel
+
+        model = CombinedRegionModel(model, load_region_model(args.second_weights, config.regions))
+    described = model.describe()
+    parts = [described.get("first", described), described.get("second")]
+    hashes = "+".join(str(d.get("weights_sha256", "?"))[:12] for d in parts if d)
+    try:
+        counts = prelabel_folder(args.folder, model.detect, source=f"{SOURCE_MODEL}:{hashes}")
+    except LabelError as exc:
+        raise ValueError(str(exc)) from exc
+    finally:
+        model.close()
+    listed = ", ".join(f"{n} {name}" for name, n in sorted(counts.items())) or "nothing found"
+    print(f"{args.folder}: {listed}. These are the model's guesses; correct them in Relabel.")
     return 0
 
 

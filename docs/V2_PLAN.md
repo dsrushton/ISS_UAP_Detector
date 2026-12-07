@@ -210,7 +210,7 @@ Defaults are chosen so work can start; change any of them before M1.
 | Branch | Runs | State |
 |---|---|---|
 | Detect / Broadcast | `uapd run` | Built (M2 live app) |
-| Relabel captures | in the window | Viewer, review marks and verdicts built; frame export and box editing not built |
+| Relabel captures | in the window | Viewer, review marks, verdicts, click outlines, drawn boxes, and stills from collected chunks built; stills from captures and moving outline points by hand not built |
 | Retrain | `uapd train` | Built for the region model with boxes |
 
 This replaces the FastAPI viewer of section 3 as the planned front end unless clip review turns out to need a browser.
@@ -249,10 +249,28 @@ What Relabel needs to do, in build order (1 and 2 are built, as is a viewer for 
 
 1. List recordings in `Detections/AVI` with their data files; play a clip with the detector's boxes drawn from the data file.
 2. One-key verdict per event; write it to a verdict file beside the clip (and to SQLite when the index exists).
-3. Export chosen frames of a clip to a frame folder, pre-filled with the current model's regions (`source: "model:<hash>"`), for correction by hand (`source: "human"`). Only human-checked frames are used for training.
-4. Box editing on a frame. Mask editing stays outside the app (SAM2 in CVAT or Label Studio) with an importer into `labels.json`.
+3. Export chosen frames of a clip to a frame folder, pre-filled with the current model's regions (`source: "model:<hash>"`), for correction by hand (`source: "human"`). Only human-checked frames are used for training. Built for collected chunks (see "Collecting new data"); not for captures.
+4. Box editing on a frame: built (drag to draw, right-click to remove). Outlines are edited by click with SAM 2 in the app; moving single points of an outline is not built.
 
 Open questions for Relabel: whether frames exported from recordings are cropped the same way as the old training frames (`uapd train --check` reports frame sizes per folder); whether to train `moon` once there are more than 215 boxes.
+
+### Collecting new data (added 7 December 2026)
+
+`uapd collect` saves 5 seconds of the live feed once a minute (both adjustable) to `data/collected/chunks/<date>/<time>.mp4`, with a data file beside each. The video is the feed's own, copied by ffmpeg without decoding, so a chunk is exactly what the detector would have been sent and collecting costs next to nothing beside a running detector. It runs no model.
+
+In Relabel, the *Collected* tab starts and stops the collector, plays the chunks, and on Enter turns the frame shown into a label folder, `data/collected/frames/<chunk>_f<frame>/`:
+
+- The folder holds that frame and every second frame within a quarter of a second each side (15 frames at the feed's 60 fps; every second one because each camera frame is sent twice). The scene barely moves in that time, so an edit made with "every frame of this folder" ticked labels all of them: one labelled still gives 15 training frames. Outlines made by click are found afresh on each frame; drawn boxes are copied as drawn.
+- Frames are cropped with `Config.frame` (165 px left, 176 px right), as the detector crops, and saved as JPEG at quality 95. `still.json` records the chunk, frame numbers, crop and versions.
+- The Detect page's model gives the folder its first labels (`uapd prelabel`, source `model:<hash>`); a person corrects them. This is step 3 of the build order below, for chunks instead of captures.
+- The folder starts with the review verdict `draft` and is left out of training until marked ok. Without that, frames nobody had labelled would be trained on as containing nothing.
+
+Things to settle as this is used:
+
+- **Validation.** The split by position takes the last frames of each folder. In a 15-frame folder those are near copies of the training frames, so the score is flattered. Hold out whole folders instead (`val_folders` in the training settings file); a way to hold out by chunk or by day would be better.
+- **Frame size.** Stills are 939 x 720. Whether the January 2025 frames were cropped the same way is still the open question below; `uapd train --check` warns when folders differ.
+- **Disk.** A chunk is a few megabytes; a day at the default rate is 1,440 chunks. Nothing prunes chunks yet.
+- Stills cannot yet be taken from captures in `Detections/AVI` (those clips have the detector's boxes drawn into them).
 
 ## 11. Parked: region memory through darkness (noted 27 November 2026)
 
@@ -267,3 +285,18 @@ Not designed or built. To be taken up if running two region models together (`--
 - The Earth's limb moves as the station orbits, so a remembered Earth outline ages. How long it stays usable is not known.
 - Cosmic-ray hits are single-frame events anywhere in the frame; the tracker's confirmation over several frames already rejects most of them, but that has not been measured in darkness.
 - The outline model gives the shapes the memory would hold; the box model gives the `td` signal that says when to use it. That is the two-model arrangement.
+
+## 12. Training notes to act on (noted 7 December 2026)
+
+From a review of the trainers. Checked against the code; nothing here is built yet.
+
+**Outline trainer (`uapd/train/yolo_seg.py`).**
+- It passes only epochs, image size, batch, patience, flips, colour jitter, workers and seed to ultralytics. `optimizer`, `learning_rate`, `momentum`, `weight_decay`, `warmup_steps`, `lr_drop_at`, `grad_clip` and `amp` never arrive, yet the manifest records the whole `TrainConfig` as if they had. That breaks the rule that a stored value is the value used. To do: record the arguments ultralytics really used (its `args.yaml`, and the optimizer it chose) in the manifest, and pass the optimizer settings on only when a settings file sets them. Do not force Adam at 0.0001 on it: that figure is the box trainer's recipe.
+- With `optimizer: auto`, ultralytics ignores `lr0` and picks its own optimizer and rate, so the `lr0: 0.01` in `args.yaml` is probably not what ran either. The run's log line starting `optimizer:` says what did.
+- Mosaic is on by default (1.0): four frames stitched into one. That makes `td` and `nofeed` a quarter of a frame instead of all of it, and puts Earth, space and horizon in arrangements the camera never produces. Random scale (0.5) and translate (0.1) are on as well. To do: make all three settings, and compare a run with mosaic off on the same validation frames. This is worth trying before any new data.
+- `erasing: 0.4` in `args.yaml` applies to ultralytics' classification training only (to be confirmed against its documentation); nothing to change for it.
+
+**Box trainer (`uapd/train/rcnn.py`).**
+- `workers` is 0 by default (`uapd/train/config.py`), so every frame is read and decoded on the main thread; from the NTFS drive an epoch took about 13 minutes on the RTX 3060. To do: a `--workers` flag and a higher default on Linux. Copying the frames to the Linux disk helps as much again.
+- Taking every Nth frame of each folder per epoch, with the offset moving each epoch, would shorten epochs so that validation and early stopping act more often. It does not reduce overfitting for the same number of steps; more varied folders do that.
+- `scheduler.step()` runs even when the gradient scaler skips an optimizer step. The schedule is a function of the step count, so this is harmless; a non-finite loss already stops the run. No change planned.

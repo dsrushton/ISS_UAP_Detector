@@ -1158,7 +1158,7 @@ def main():
         print("Videos include 3s pre-detection buffer")
         
         # YouTube ISS live stream URL
-        youtube_url = 'https://www.youtube.com/watch?v=M3HKLzjvKPc'
+        youtube_url = 'https://www.youtube.com/watch?v=zY-ep8L9KGQ'
         
         print("\nConnecting to ISS live feed...")
         sod.process_video_stream(youtube_url, is_youtube=True)

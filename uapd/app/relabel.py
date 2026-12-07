@@ -1,6 +1,6 @@
-"""The Relabel page: look through labelled frames and saved captures.
+"""The Relabel page: look through labelled frames, saved captures and collected chunks.
 
-Two tabs:
+Three tabs:
 
 * Labelled frames - step through the frames of a label folder with its boxes and
   outlines drawn, mark the folder ok or rejected and flag single bad frames.
@@ -9,8 +9,11 @@ Two tabs:
   (made by ``uapd masks``) a click outlines what is under the pointer and a
   right-click removes an outline, on one frame or the whole folder
   (``uapd.labels.edit``). The mask model for that is loaded on the first click.
+  Dragging draws a box instead (lens flares and the like).
 * Captures - play each saved capture and give the event one verdict, written
   beside the clip (``uapd.app.captures``).
+* Collected - start and stop the collector, play the chunks it saves, and turn a
+  frame into a folder of stills to label (``uapd.app.collected``).
 
 Unlike the other pages this one works in the window's own process: it only reads
 images and writes small JSON files. Pictures are handed to Tk as PPM data, so it
@@ -41,6 +44,7 @@ from uapd.labels import (
 )
 from uapd.labels.automask import REVIEW_FOLDER, draw_annotations, sam_point_masker
 from uapd.labels.review import (
+    VERDICT_DRAFT,
     VERDICT_OK,
     VERDICT_REJECT,
     Review,
@@ -49,10 +53,14 @@ from uapd.labels.review import (
 )
 
 PAD = 8
-MARK = {VERDICT_OK: "ok ", VERDICT_REJECT: "REJ", None: "   "}
+MARK = {VERDICT_OK: "ok ", VERDICT_REJECT: "REJ", VERDICT_DRAFT: "new", None: "   "}
 PLAY_MS = 33
 EDIT_POLL_MS = 100
-CLICK_CLASSES = ("earth", "space", "iss", "lf", "sun", "panel")
+CLICK_CLASSES = ("earth", "space", "iss", "lf", "sun", "panel", "td", "nofeed")
+# Classes that describe the whole frame: a click labels all of it, with no mask model.
+WHOLE_FRAME_CLASSES = ("td", "nofeed")
+# The pointer must move this far (screen pixels) with the button down to draw a box.
+DRAG_PIXELS = 6
 # The mask model for click edits; downloaded here the first time if it is missing.
 SAM_WEIGHTS = REPO_ROOT / "data" / "sam2.1_s.pt"
 
@@ -138,15 +146,27 @@ class Picture(ttk.Frame):
         self._placed: tuple[float, int, int] | None = None  # scale, left, top
         self.canvas.bind("<Configure>", lambda _event: self.redraw())
 
-    def image_point(self, x: int, y: int) -> tuple[float, float] | None:
-        """A canvas position as a position in the image shown, or None outside it."""
+    def image_point(self, x: int, y: int, clamp: bool = False) -> tuple[float, float] | None:
+        """A canvas position as a position in the image shown, or None outside it.
+
+        With ``clamp`` a position outside is moved to the nearest edge instead.
+        """
         if self._image is None or self._placed is None:
             return None
         scale, left, top = self._placed
         px, py = (x - left) / scale, (y - top) / scale
-        if not (0 <= px < self._image.shape[1] and 0 <= py < self._image.shape[0]):
+        width, height = self._image.shape[1], self._image.shape[0]
+        if clamp:
+            return min(max(px, 0.0), width), min(max(py, 0.0), height)
+        if not (0 <= px < width and 0 <= py < height):
             return None
         return px, py
+
+    def rubber_band(self, start: tuple[int, int] | None, end: tuple[int, int] | None) -> None:
+        """Show the box being drawn, in canvas positions; None takes it away."""
+        self.canvas.delete("band")
+        if start is not None and end is not None:
+            self.canvas.create_rectangle(*start, *end, outline="#ffffff", dash=(4, 3), tags="band")
 
     def show(self, image: np.ndarray | None) -> None:
         self._image = image
@@ -177,6 +197,8 @@ class FramesTab(ttk.Frame):
         self.plain: set[Path] = set()
         self._masker: Any = None
         self._work: dict[str, Any] = {}
+        self._pressed: tuple[int, int] | None = None
+        self._dragging = False
 
         top = ttk.Frame(self)
         top.pack(fill="x")
@@ -203,7 +225,9 @@ class FramesTab(ttk.Frame):
         body.add(right, weight=1)
         self.picture = Picture(right)
         self.picture.pack(fill="both", expand=True)
-        self.picture.canvas.bind("<Button-1>", lambda event: self.click(event, add=True))
+        self.picture.canvas.bind("<ButtonPress-1>", self.press)
+        self.picture.canvas.bind("<B1-Motion>", self.drag)
+        self.picture.canvas.bind("<ButtonRelease-1>", self.release)
         self.picture.canvas.bind("<Button-3>", lambda event: self.click(event, add=False))
         self.info = tk.StringVar(value="Load a folder of labelled frames.")
         ttk.Label(right, textvariable=self.info, wraplength=900, justify="left").pack(
@@ -234,7 +258,7 @@ class FramesTab(ttk.Frame):
 
         editing = ttk.Frame(right)
         editing.pack(fill="x", pady=(6, 0))
-        ttk.Label(editing, text="Click on the picture to outline what is there as").pack(
+        ttk.Label(editing, text="Click to outline, or drag to box, what is there as").pack(
             side="left"
         )
         self.click_class = tk.StringVar(value=CLICK_CLASSES[0])
@@ -249,9 +273,11 @@ class FramesTab(ttk.Frame):
         self.undo_button.pack(side="right")
         ttk.Label(
             right,
-            text="Right-click removes the outline under the pointer. The station (green) is "
-            "whatever is left of its box after space and Earth, so fix a wrong station by "
-            "adding the Earth or space it covers. Number keys 1 to 6 choose the class.",
+            text="Right-click removes the outline or box under the pointer. In folders made "
+            "by uapd masks the station (green) is whatever is left of its box after space and "
+            "Earth, so fix a wrong station there by adding the Earth or space it covers. "
+            "td and nofeed label the whole frame with one click. "
+            "Number keys 1 to 8 choose the class.",
             style="Hint.TLabel",
             wraplength=900,
             justify="left",
@@ -264,7 +290,8 @@ class FramesTab(ttk.Frame):
             self,
             text="Keys: left/right = frame, shift+left/right = 10 frames, up/down = folder, "
             "space = hide or show the labels, o = folder ok, x = reject folder, f = flag frame, "
-            "u = undo the last edit.",
+            "u = undo the last edit. Folders marked new are fresh stills: they are left out of "
+            "training until marked ok.",
             style="Hint.TLabel",
             wraplength=1000,
             justify="left",
@@ -348,8 +375,9 @@ class FramesTab(ttk.Frame):
         verdicts = [r.verdict for f, r in self.reviews.items() if f not in self.plain]
         self.summary.set(
             f"{len(verdicts)} folders: {verdicts.count(VERDICT_OK)} ok, "
-            f"{verdicts.count(VERDICT_REJECT)} rejected, {verdicts.count(None)} not looked at. "
-            "Retrain leaves out rejected folders and flagged frames."
+            f"{verdicts.count(VERDICT_REJECT)} rejected, {verdicts.count(VERDICT_DRAFT)} new, "
+            f"{verdicts.count(None)} not looked at. "
+            "Retrain leaves out rejected and new folders and flagged frames."
         )
 
     def select_folder(self) -> None:
@@ -373,6 +401,22 @@ class FramesTab(ttk.Frame):
         self.folder, self.index = folder, 0
         self.slider.configure(to=max(len(self.labels.samples) - 1, 0))
         self.show_frame()
+
+    def open_folder(self, folder: Path, index: int = 0, whole_folder: bool = True) -> None:
+        """Show ``folder`` (a folder of stills just made) at frame ``index``."""
+        self.root_var.set(str(folder.parent))
+        self.load_root()
+        if folder not in self.folders:
+            return
+        row = self.folders.index(folder)
+        self.listbox.selection_clear(0, "end")
+        self.listbox.selection_set(row)
+        self.listbox.see(row)
+        self.select_folder()
+        if self.labels is not None and self.labels.samples:
+            self.index = min(max(index, 0), len(self.labels.samples) - 1)
+            self.whole_folder.set(whole_folder)
+            self.show_frame()
 
     def move_folder(self, delta: int) -> None:
         if not self.folders:
@@ -428,12 +472,36 @@ class FramesTab(ttk.Frame):
 
     # --- click edits --------------------------------------------------------------------
 
-    def click(self, event: Any, add: bool) -> None:
+    def press(self, event: Any) -> None:
+        self._pressed, self._dragging = (event.x, event.y), False
+
+    def drag(self, event: Any) -> None:
+        if self._pressed is None or self.busy:
+            return
+        far = max(abs(event.x - self._pressed[0]), abs(event.y - self._pressed[1]))
+        if far >= DRAG_PIXELS:
+            self._dragging = True
+        if self._dragging:
+            self.picture.rubber_band(self._pressed, (event.x, event.y))
+
+    def release(self, event: Any) -> None:
+        start, dragged = self._pressed, self._dragging
+        self._pressed, self._dragging = None, False
+        self.picture.rubber_band(None, None)
+        if start is None:
+            return
+        if not dragged:
+            self.click(event, add=True)
+            return
+        first = self.picture.image_point(*start, clamp=True)
+        second = self.picture.image_point(event.x, event.y, clamp=True)
+        if first is not None and second is not None:
+            self.draw_box((*first, *second))
+
+    def editable(self) -> bool:
+        """Whether the folder shown can be edited; says why not when it cannot."""
         if self.busy or self.labels is None or self.folder is None or not self.labels.samples:
-            return
-        point = self.picture.image_point(event.x, event.y)
-        if point is None:
-            return
+            return False
         if self.labels.format != "labels-json":
             self.info.set(
                 "This folder holds pictures only (contact sheets), so there is nothing to "
@@ -442,6 +510,32 @@ class FramesTab(ttk.Frame):
                 else "These labels are the originals and are not edited here. "
                 "Make an outlined copy with uapd masks, and edit that."
             )
+            return False
+        return True
+
+    def draw_box(self, box: tuple[float, float, float, float] | None) -> None:
+        """Label ``box`` (None = the whole frame) with the chosen class."""
+        if not self.editable():
+            return
+        sample = self.labels.samples[self.index]
+        label = self.click_class.get()
+        frames = None if self.whole_folder.get() else [sample.image.name]
+        where = "every frame of this folder" if frames is None else sample.image.name
+        folder = self.folder
+        self.info.set(f"Adding a {label} box on {where}...")
+
+        def work(progress: Any) -> str:
+            done = edit.add_box(folder, label, box, frames, progress)
+            what = f"{label} for the whole frame" if box is None else f"a {label} box"
+            return f"Added {what} on {done} frame(s)." if done else "That box is too small."
+
+        self.run_edit(work)
+
+    def click(self, event: Any, add: bool) -> None:
+        if self.busy or self.labels is None or self.folder is None or not self.labels.samples:
+            return
+        point = self.picture.image_point(event.x, event.y)
+        if point is None or not self.editable():
             return
         sample = self.labels.samples[self.index]
         label = self.click_class.get()
@@ -449,6 +543,9 @@ class FramesTab(ttk.Frame):
         where = "every frame of this folder" if frames is None else sample.image.name
         folder = self.folder
 
+        if add and label in WHOLE_FRAME_CLASSES:
+            self.draw_box(None)
+            return
         if add:
             self.info.set(f"Outlining {label} at {point[0]:.0f}, {point[1]:.0f} on {where}...")
 
@@ -460,18 +557,19 @@ class FramesTab(ttk.Frame):
                 return f"Added {label} on {done} frame(s)." if done else "Nothing was found there."
 
         else:
-            found = edit.outline_at(sample, point)
+            found = edit.annotation_at(sample, point)
             if found is None:
                 self.info.set(
-                    "No outline to remove there. The station is what is left over: "
-                    "add the Earth or space it wrongly covers instead."
+                    "Nothing to remove there. A station found by elimination is what is "
+                    "left over: add the Earth or space it wrongly covers instead."
                 )
                 return
-            self.info.set(f"Removing the {found.label} outline on {where}...")
+            what = "outline" if found.kind == "polygon" else "box"
+            self.info.set(f"Removing the {found.label} {what} on {where}...")
 
             def work(progress: Any) -> str:
-                done = edit.remove_outline(folder, point, found.label, frames, progress)
-                return f"Removed {found.label} on {done} frame(s)."
+                done = edit.remove_at(folder, point, found.label, found.kind, frames, progress)
+                return f"Removed the {found.label} {what} on {done} frame(s)."
 
         self.run_edit(work)
 
@@ -567,7 +665,7 @@ class FramesTab(ttk.Frame):
             return
         if name in actions:
             actions[name]()
-        elif name in ("1", "2", "3", "4", "5", "6"):
+        elif name.isdigit() and 1 <= int(name) <= len(CLICK_CLASSES):
             self.click_class.set(CLICK_CLASSES[int(name) - 1])
 
 
@@ -801,22 +899,34 @@ class CapturesTab(ttk.Frame):
 
 
 def build(page: Any) -> ttk.Notebook:
-    """Fill a ``Page`` with the two tabs and wire up its keys."""
+    """Fill a ``Page`` with the three tabs and wire up its keys."""
+    from uapd.app.collected import CollectedTab
+
     notebook = ttk.Notebook(page)
     notebook.pack(fill="both", expand=True)
     frames, captures = FramesTab(notebook, page), CapturesTab(notebook, page)
+    collected = CollectedTab(notebook, page, frames, lambda: notebook.select(frames))
     notebook.add(frames, text="Labelled frames")
     notebook.add(captures, text="Captures")
-    page.tabs = (frames, captures)
+    notebook.add(collected, text="Collected")
+    page.tabs = (frames, captures, collected)
     loaded: set[int] = set()
+    # The Collected tab may already have opened a folder of stills in the first tab.
+    loaders = (
+        lambda: frames.folder or frames.load_root(),
+        captures.load_dir,
+        collected.load_dir,
+    )
 
     def on_tab(_event: Any = None) -> None:
         current = notebook.index("current")
         if current != 1:
             captures.set_playing(False)
+        if current != 2:
+            collected.set_playing(False)
         if current not in loaded and page.winfo_viewable():
             loaded.add(current)
-            (frames.load_root if current == 0 else captures.load_dir)()
+            loaders[current]()
 
     def on_key(event: Any) -> str | None:
         if not page.winfo_viewable():

@@ -26,7 +26,7 @@ class ConfigError(ValueError):
 @dataclass(frozen=True)
 class SourceConfig:
     # The ISS live feed moves to a new video id from time to time; override in a profile.
-    live_url: str = "https://www.youtube.com/watch?v=M3HKLzjvKPc"
+    live_url: str = "https://www.youtube.com/watch?v=zY-ep8L9KGQ"
 
 
 @dataclass(frozen=True)

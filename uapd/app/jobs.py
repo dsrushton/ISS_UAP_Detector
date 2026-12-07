@@ -47,6 +47,13 @@ class Settings:
     # Relabel
     review_root: str = "data/masks-jan"
     captures_dir: str = "Detections/AVI"
+    # Collecting chunks of the feed and taking stills from them (Relabel, Collected tab)
+    collect_dir: str = "data/collected"
+    collect_source: str = ""  # empty = the live feed in the config
+    collect_chunk_seconds: str = "5"
+    collect_every_seconds: str = "60"
+    still_spread_seconds: str = "0.5"
+    prelabel: bool = True
 
     @classmethod
     def load(cls, path: Path = SETTINGS_FILE) -> Settings:
@@ -81,6 +88,40 @@ def detect_command(settings: Settings) -> list[str]:
     command += ["--weights", settings.weights.strip()]
     if settings.second_weights.strip():
         command += ["--second-weights", settings.second_weights.strip()]
+    if settings.profile.strip():
+        command += ["--profile", settings.profile.strip()]
+    return command
+
+
+def collect_command(settings: Settings) -> list[str]:
+    """Raises ValueError with a message for the user when the form is not usable."""
+    command = [*_base(), "collect"]
+    if settings.collect_source.strip():
+        command.append(settings.collect_source.strip())
+    command += ["--out", settings.collect_dir.strip() or "data/collected"]
+    for flag, text in (
+        ("--chunk-seconds", settings.collect_chunk_seconds),
+        ("--every-seconds", settings.collect_every_seconds),
+    ):
+        try:
+            if float(text) <= 0:
+                raise ValueError
+        except ValueError:
+            raise ValueError(f"{flag[2:]} is not a number above 0: {text!r}") from None
+        command += [flag, text.strip()]
+    return [*command, "--progress-json"]
+
+
+def prelabel_command(settings: Settings, folder: str | Path) -> list[str] | None:
+    """The command that gives a folder of stills its first labels from the Detect
+    page's model, or None when that model's weights are not there."""
+    weights = settings.weights.strip()
+    if not weights or not (REPO_ROOT / weights).is_file():
+        return None
+    command = [*_base(), "prelabel", str(folder), "--weights", weights]
+    second = settings.second_weights.strip()
+    if second and (REPO_ROOT / second).is_file():
+        command += ["--second-weights", second]
     if settings.profile.strip():
         command += ["--profile", settings.profile.strip()]
     return command

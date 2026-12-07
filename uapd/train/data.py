@@ -86,11 +86,15 @@ def plan_data(paths: list[str | Path], config: TrainConfig) -> DataPlan:
     digest = hashlib.sha256()
 
     rejected_folders: list[str] = []
+    draft_folders: list[str] = []
     bad_frames = 0
     for folder in folders:
         review = read_review(folder)
         if review.rejected:
             rejected_folders.append(str(folder))
+            continue
+        if review.draft:
+            draft_folders.append(str(folder))
             continue
         try:
             labels: FolderLabels = load_folder(folder)
@@ -149,6 +153,7 @@ def plan_data(paths: list[str | Path], config: TrainConfig) -> DataPlan:
         "images_without_boxes": sum(1 for it in (*plan.train, *plan.val) if not it.boxes),
         "labels_sha256": digest.hexdigest(),
         "rejected_folders": rejected_folders,
+        "draft_folders": draft_folders,
         "bad_frames": bad_frames,
         "warnings": [],
     }
@@ -198,6 +203,11 @@ def _warnings(plan: DataPlan, config: TrainConfig) -> list[str]:
         out.append(
             f"{len(report['rejected_folders'])} folder(s) left out because their review says "
             f"reject: {', '.join(Path(f).name for f in report['rejected_folders'])}."
+        )
+    if report["draft_folders"]:
+        out.append(
+            f"{len(report['draft_folders'])} folder(s) of new stills left out: their labels "
+            "are not finished (mark each folder ok in Relabel when they are)."
         )
     if report["bad_frames"]:
         out.append(f"{report['bad_frames']} frames left out: flagged as bad in review.")

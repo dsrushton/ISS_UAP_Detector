@@ -5,8 +5,11 @@ The marks are kept in ``review.json`` beside the folder's labels::
 
     {"schema_version": 1, "verdict": "ok", "bad_frames": ["00012.jpg"], "note": ""}
 
-``verdict`` is "ok", "reject" or null (not looked at yet). A rejected folder and
-the frames listed in ``bad_frames`` are left out of training (``uapd.train.data``).
+``verdict`` is "ok", "reject", "draft" or null (not looked at yet). A rejected
+folder, a draft folder and the frames listed in ``bad_frames`` are left out of
+training (``uapd.train.data``). "draft" is what a folder of newly exported stills
+starts as (``uapd.labels.stills``): its labels are unfinished until a person marks
+it ok, so frames nobody has labelled are never trained on as empty.
 """
 
 from __future__ import annotations
@@ -19,7 +22,8 @@ REVIEW_FILE = "review.json"
 SCHEMA_VERSION = 1
 VERDICT_OK = "ok"
 VERDICT_REJECT = "reject"
-VERDICTS = (VERDICT_OK, VERDICT_REJECT)
+VERDICT_DRAFT = "draft"
+VERDICTS = (VERDICT_OK, VERDICT_REJECT, VERDICT_DRAFT)
 
 
 @dataclass
@@ -31,6 +35,10 @@ class Review:
     @property
     def rejected(self) -> bool:
         return self.verdict == VERDICT_REJECT
+
+    @property
+    def draft(self) -> bool:
+        return self.verdict == VERDICT_DRAFT
 
 
 def read_review(folder: str | Path) -> Review:

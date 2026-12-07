@@ -1,7 +1,9 @@
 """Edits a person makes to an outlined label folder, one click at a time.
 
 * ``add_outline`` - outline whatever is at a point (with a mask model) and label it.
+* ``add_box`` - label a box a person drew (lens flares and the like).
 * ``remove_outline`` - take away the outline under a point.
+* ``remove_at`` - take away the outline or box under a point.
 * ``undo`` - put the labels back as they were before the last edit.
 
 Each edit can cover one frame or every frame of the folder: a clip's camera
@@ -20,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from uapd.labels import KIND_POLYGON, Annotation, LabelError, Sample, load_folder
+from uapd.labels import KIND_BOX, KIND_POLYGON, Annotation, LabelError, Sample, load_folder
 from uapd.labels.automask import (
     SOURCE_ELIMINATION,
     SOURCE_HUMAN,
@@ -35,6 +37,9 @@ from uapd.labels.store import LABELS_FILE, write_folder
 
 UNDO_FILE = "labels.undo.json"
 CLICK_SOURCE = f"{SOURCE_HUMAN}-click"
+BOX_SOURCE = f"{SOURCE_HUMAN}-box"
+# A drawn box smaller than this on either side is taken for a slip of the hand.
+MIN_BOX = 3.0
 CLICK_SETTINGS = MaskSettings(min_piece=0.0005)
 ELIMINATION_SETTINGS = MaskSettings(min_piece=0.002)
 
@@ -148,6 +153,72 @@ def add_outline(
                 )
             )
         return [*current, *added]
+
+    return _apply(folder, frames, change, progress)
+
+
+def add_box(
+    folder: Path,
+    label: str,
+    box: Sequence[float] | None,
+    frames: Sequence[str] | None = None,
+    progress: Progress | None = None,
+) -> int:
+    """Label ``box`` (x1, y1, x2, y2; None = the whole frame) in each of ``frames``."""
+
+    def change(sample: Sample, image: np.ndarray) -> list[Annotation] | None:
+        height, width = image.shape[:2]
+        x1, y1, x2, y2 = (0.0, 0.0, width, height) if box is None else box
+        x1, x2 = sorted((min(max(float(x1), 0.0), width), min(max(float(x2), 0.0), width)))
+        y1, y2 = sorted((min(max(float(y1), 0.0), height), min(max(float(y2), 0.0), height)))
+        if x2 - x1 < MIN_BOX or y2 - y1 < MIN_BOX:
+            return None
+        added = Annotation(label, (x1, y1, x2, y2), KIND_BOX, source=BOX_SOURCE)
+        return [*sample.annotations, added]
+
+    return _apply(folder, frames, change, progress)
+
+
+def annotation_at(sample: Sample, point: Sequence[float]) -> Annotation | None:
+    """The smallest outline or box under ``point`` that a person can remove, if any."""
+    x, y = float(point[0]), float(point[1])
+    under = []
+    for a in sample.annotations:
+        if a.source == SOURCE_ELIMINATION:
+            continue
+        if a.kind == KIND_POLYGON:
+            if _inside(a.points, point):
+                under.append(a)
+        elif a.box[0] <= x <= a.box[2] and a.box[1] <= y <= a.box[3]:
+            under.append(a)
+    return min(under, key=_area) if under else None
+
+
+def remove_at(
+    folder: Path,
+    point: Sequence[float],
+    label: str | None = None,
+    kind: str | None = None,
+    frames: Sequence[str] | None = None,
+    progress: Progress | None = None,
+) -> int:
+    """Take away the smallest outline or box under ``point`` (of ``label`` and
+    ``kind``, if given), in each of ``frames``."""
+
+    def change(sample: Sample, image: np.ndarray) -> list[Annotation] | None:
+        candidates = replace(
+            sample,
+            annotations=tuple(
+                a
+                for a in sample.annotations
+                if (label is None or a.label.lower() == label.lower())
+                and (kind is None or a.kind == kind)
+            ),
+        )
+        found = annotation_at(candidates, point)
+        if found is None:
+            return None
+        return [a for a in sample.annotations if a is not found]
 
     return _apply(folder, frames, change, progress)
 

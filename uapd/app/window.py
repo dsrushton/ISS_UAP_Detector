@@ -31,8 +31,8 @@ BRANCHES = (
     (
         "relabel",
         "Relabel captures",
-        "Look through labelled frames and outlines before training, and give saved "
-        "captures a verdict.",
+        "Collect new footage and label stills from it, look through labelled frames and "
+        "outlines before training, and give saved captures a verdict.",
     ),
     (
         "retrain",
@@ -283,7 +283,10 @@ class RelabelPage(Page):
         relabel.build(self)
 
     def collect(self) -> None:
-        pass  # the tabs write their folders into the settings as they are loaded
+        # The first two tabs write their folders into the settings as they are loaded.
+        for tab in getattr(self, "tabs", ()):
+            if hasattr(tab, "collect"):
+                tab.collect()
 
 
 class RetrainPage(Page):
