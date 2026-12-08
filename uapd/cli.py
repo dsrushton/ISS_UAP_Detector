@@ -79,7 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--config", help="TOML file of training settings")
     tr.add_argument(
         "--kind",
-        help="which trainer: rcnn-boxes (boxes, the default) or yolo-seg (outlines)",
+        help="which trainer: rcnn-boxes (boxes, the default), yolo-seg (outlines) or yolo-boxes",
     )
     tr.add_argument("--out", default="models", help="where run folders go (default: models)")
     tr.add_argument("--epochs", type=int)
@@ -167,6 +167,18 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--second-weights", help=SECOND_HELP)
     pl.add_argument("--profile", help="TOML profile to apply over the defaults")
 
+    ex = sub.add_parser(
+        "extend-stills",
+        help="add the rest of its chunk to a folder of stills, labelled from the still "
+        "(the folder becomes a draft again until it is checked)",
+    )
+    ex.add_argument(
+        "folders",
+        nargs="+",
+        metavar="FOLDER",
+        help="a folder of stills made in Relabel, or a folder to search for them",
+    )
+
     sub.add_parser("app", help="open the point-and-click app")
 
     cfg = sub.add_parser("config", help="print the effective V2 configuration as JSON")
@@ -192,6 +204,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_collect(args)
         if args.command == "prelabel":
             return _cmd_prelabel(args)
+        if args.command == "extend-stills":
+            return _cmd_extend_stills(args)
         if args.command == "app":
             from uapd.app import main as app_main
 
@@ -383,6 +397,43 @@ def _cmd_prelabel(args: argparse.Namespace) -> int:
         model.close()
     listed = ", ".join(f"{n} {name}" for name, n in sorted(counts.items())) or "nothing found"
     print(f"{args.folder}: {listed}. These are the model's guesses; correct them in Relabel.")
+    return 0
+
+
+def _cmd_extend_stills(args: argparse.Namespace) -> int:
+    from collections import Counter
+    from pathlib import Path
+
+    from uapd.labels import LabelError
+    from uapd.labels.follow import extend_still
+    from uapd.labels.stills import STILL_FILE
+
+    folders: list[Path] = []
+    for given in args.folders:
+        root = Path(given)
+        found = (
+            [root]
+            if (root / STILL_FILE).is_file()
+            else sorted(p.parent for p in root.glob(f"*/{STILL_FILE}"))
+        )
+        if not found:
+            raise ValueError(f"no folder of stills in {given}")
+        folders.extend(f for f in found if f not in folders)
+    for folder in folders:
+        try:
+            summary = extend_still(folder)
+        except LabelError as exc:
+            raise ValueError(str(exc)) from exc
+        line = f"{folder}: {summary['frames_added']} frames added"
+        if summary["left_out"]:
+            reasons = Counter(item["reason"].split(" (")[0] for item in summary["left_out"])
+            line += (
+                f", {summary['frames_left_out']} left out ("
+                + "; ".join(f"{n}: {reason}" for reason, n in reasons.most_common())
+                + ")"
+            )
+        print(line)
+    print("The new labels are unchecked: each folder is a draft until marked ok in Relabel.")
     return 0
 
 

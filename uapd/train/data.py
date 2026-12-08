@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import hashlib
 import math
+import random
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,8 @@ from uapd.labels.review import read_review
 from uapd.train.config import TrainConfig
 
 Box = tuple[float, float, float, float]
+# The flips validation frames take in turn (val_split = "flipped").
+FLIPS = ("h", "v", "hv")
 
 
 class DataError(ValueError):
@@ -41,6 +44,10 @@ class Item:
     # Outline of each box as (x, y) points, or () where the label is only a box.
     # Empty when no label of the image has an outline.
     outlines: tuple[tuple[tuple[float, float], ...], ...] = ()
+    # A validation frame shown flipped: "h" left to right, "v" top to bottom, "hv"
+    # both. The boxes and outlines here are those of the frame as it is on disk;
+    # the trainer flips them with the picture.
+    flip: str = ""
 
 
 @dataclass
@@ -85,6 +92,7 @@ def plan_data(paths: list[str | Path], config: TrainConfig) -> DataPlan:
     folder_reports = []
     digest = hashlib.sha256()
 
+    flipped = 0  # validation frames so far, so the three flips take turns across folders
     rejected_folders: list[str] = []
     draft_folders: list[str] = []
     bad_frames = 0
@@ -113,12 +121,48 @@ def plan_data(paths: list[str | Path], config: TrainConfig) -> DataPlan:
             if item.outlines:
                 digest.update(f"{item.outlines}\n".encode())
 
-        if config.val_folders:
+        # The folder's own name and its parent's: the same wherever the data is kept.
+        key = "/".join(folder.resolve().parts[-2:])
+        gap = config.val_gap
+        if config.val_split == "flipped":
+            every = max(round(1 / config.val_fraction), 1) if config.val_fraction else 0
+            train = items
+            val = [
+                replace(item, flip=FLIPS[(flipped + n) % len(FLIPS)])
+                for n, item in enumerate(items[every // 2 :: every] if every else [])
+            ]
+            flipped += len(val)
+        elif config.val_folders and not (
+            config.val_folders_and_split
+            and folder.name not in val_names
+            and folder.resolve() not in val_paths
+        ):
             held_out = folder.name in val_names or folder.resolve() in val_paths
             n_val = len(items) if held_out else 0
+            train, val = items[: len(items) - n_val], items[len(items) - n_val :]
+        elif len(items) < config.val_whole_below:
+            draw = hashlib.sha256(f"{config.seed}:{key}".encode()).digest()
+            held_out = int.from_bytes(draw[:8], "big") / 2**64 < config.val_fraction
+            train, val = ([], items) if held_out else (items, [])
         else:
             n_val = math.floor(len(items) * config.val_fraction)
-        train, val = items[: len(items) - n_val], items[len(items) - n_val :]
+            if config.val_split == "random":
+                # Seeded by the folder, so the same settings always give the same split.
+                rng = random.Random(f"{config.seed}:{folder}:{len(items)}")
+                picked = set(rng.sample(range(len(items)), n_val))
+                train = [it for i, it in enumerate(items) if i not in picked]
+                val = [it for i, it in enumerate(items) if i in picked]
+            elif n_val == 0:
+                train, val = items, []
+            else:
+                start = len(items) - n_val
+                if config.val_split == "block":
+                    start = random.Random(f"{config.seed}:{key}:{len(items)}").randint(0, start)
+                val = items[start : start + n_val]
+                train = items[: max(start - gap, 0)] + items[start + n_val + gap :]
+        cap = config.train_frames_per_folder
+        if cap and len(train) > cap:
+            train = [train[i * len(train) // cap] for i in range(cap)]
         plan.train.extend(train)
         plan.val.extend(val)
         for part, part_items in (("train", train), ("val", val)):
@@ -237,6 +281,29 @@ def _warnings(plan: DataPlan, config: TrainConfig) -> list[str]:
     problems = sum(f["problem_count"] for f in report["folders"])
     if problems:
         out.append(f"{problems} label rows could not be read; see the folder list.")
+    if config.val_split == "random" and not config.val_folders and plan.val:
+        out.append(
+            "Validation frames are picked at random within each folder: nearly all have a "
+            "near copy in training, so the score shows what was learned, not how the "
+            "model does on new footage."
+        )
+    if config.val_folders and config.val_folders_and_split and plan.val:
+        out.append(
+            "Validation is the held-out folders and a share of the frames of the others. "
+            "Only the held-out folders show how the model does on new footage; the other "
+            "frames have near copies in training and lift the score."
+        )
+    if config.val_split == "flipped" and plan.val:
+        out.append(
+            "Validation frames are flipped copies of training frames: the score shows how "
+            "well the training frames were learned and whether that survives a flip, not "
+            "how the model does on new footage."
+        )
+        if config.hflip or config.vflip:
+            out.append(
+                "hflip or vflip is on, so training also sees flipped frames and the "
+                "flipped validation frames are not new to it."
+            )
     if not plan.val:
         out.append("No validation images: the run cannot be scored; the last epoch is kept.")
     return out

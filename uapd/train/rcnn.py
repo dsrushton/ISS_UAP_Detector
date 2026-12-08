@@ -60,11 +60,14 @@ class Frames:
         input_mode: str = INPUT_RGB,
         hflip: bool = False,
         vflip: bool = False,
+        mirror: bool = False,
     ):
         self.items = items
         self.input_mode = input_mode
         self.hflip = hflip
         self.vflip = vflip
+        # Mirror every frame left to right (validation), not a random half of them.
+        self.mirror = mirror
 
     def __len__(self) -> int:
         return len(self.items)
@@ -85,10 +88,11 @@ class Frames:
         boxes[:, 1::2].clamp_(0, height)
         keep = ((boxes[:, 2] - boxes[:, 0]) >= 1) & ((boxes[:, 3] - boxes[:, 1]) >= 1)
         boxes, labels = boxes[keep], labels[keep]
-        if self.hflip and torch.rand(()) < 0.5:
+        # item.flip is a validation frame shown flipped (val_split = "flipped").
+        if self.mirror or "h" in item.flip or (self.hflip and torch.rand(()) < 0.5):
             image = image.flip(2)
             boxes[:, [0, 2]] = width - boxes[:, [2, 0]]
-        if self.vflip and torch.rand(()) < 0.5:
+        if "v" in item.flip or (self.vflip and torch.rand(()) < 0.5):
             image = image.flip(1)
             boxes[:, [1, 3]] = height - boxes[:, [3, 1]]
         return model_input(image, self.input_mode), {"boxes": boxes, "labels": labels}
@@ -122,6 +126,7 @@ def train_rcnn(job: TrainJob) -> dict[str, Any]:
         batch_size=config.batch_size,
         shuffle=True,
         num_workers=config.workers,
+        pin_memory=device.type == "cuda",
         collate_fn=collate,
     )
     steps_per_epoch = len(train_loader)
@@ -140,13 +145,24 @@ def train_rcnn(job: TrainJob) -> dict[str, Any]:
 
     def evaluate(network: Any, names: tuple[str, ...], input_mode: str) -> dict[str, Any]:
         loader = DataLoader(
-            Frames(plan.val, input_mode),
+            Frames(plan.val, input_mode, mirror=config.val_hflip),
             batch_size=config.batch_size,
             num_workers=config.workers,
             collate_fn=collate,
         )
-        predictions = _predict(network, loader, device, names, torch)
-        return score(predictions, truths, config.classes, config.iou_threshold)
+        predictions, shown = _predict(network, loader, device, names, torch)
+        if config.val_hflip or config.val_split == "flipped":
+            # The labelled boxes as the model saw them: flipped with the frame.
+            wanted = [
+                ImageBoxes(
+                    t["boxes"].numpy().astype(np.float64).reshape(-1, 4),
+                    tuple(classes[i] for i in t["labels"].tolist()),
+                )
+                for t in shown
+            ]
+        else:
+            wanted = truths
+        return score(predictions, wanted, config.classes, config.iou_threshold)
 
     report.log(
         f"Training {KIND_RCNN} on {device}: {len(plan.train)} images, "
@@ -377,11 +393,17 @@ def _train_epoch(
         if config.grad_clip > 0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), config.grad_clip)
         if scaler is not None:
+            # The scaler skips the optimizer step when a gradient overflowed, and
+            # lowers its scale; the schedule then waits for a step that happened.
+            scale = scaler.get_scale()
             scaler.step(optimizer)
             scaler.update()
+            stepped = scaler.get_scale() >= scale
         else:
             optimizer.step()
-        scheduler.step()
+            stepped = True
+        if stepped:
+            scheduler.step()
         total += value
         if time.perf_counter() - last_report >= PROGRESS_SECONDS or step == steps:
             last_report = time.perf_counter()
@@ -391,11 +413,13 @@ def _train_epoch(
     return total / max(steps, 1)
 
 
-def _predict(model, loader, device, names: tuple[str, ...], torch) -> list[ImageBoxes]:
+def _predict(model, loader, device, names: tuple[str, ...], torch):
+    """Predictions for every frame of the loader, and the targets it was given."""
     model.eval()
-    out = []
+    out, shown = [], []
     with torch.no_grad():
-        for images, _ in loader:
+        for images, targets in loader:
+            shown.extend(targets)
             for prediction in model([image.to(device) for image in images]):
                 out.append(
                     ImageBoxes(
@@ -404,7 +428,7 @@ def _predict(model, loader, device, names: tuple[str, ...], torch) -> list[Image
                         tuple(prediction["scores"].cpu().tolist()),
                     )
                 )
-    return out
+    return out, shown
 
 
 def _score_baseline(path: Path, evaluate, device, torch) -> dict[str, Any]:

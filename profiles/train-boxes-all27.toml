@@ -1,0 +1,16 @@
+# Training settings (uapd train --config), not a detector profile.
+# Box model on all 27 January 2025 label folders, 30 November 2026.
+#
+# No val_folders: validation is the last 20% of every folder by file order, so
+# every folder trains, sample_18_sunrise/frames_19 included (2,022 lens-flare
+# boxes in training, 658 in validation). The run of 27 November held frames_19
+# out whole and found 18% of its flares.
+#
+# The folders themselves are listed in profiles/train-boxes-all27.sh. Do not pass
+# the UAP_Python_2 root as --data: that also picks up six folders with the older
+# August 2024 CSV labels (one of them uncropped, 1280x720).
+#
+# Everything not set here is the January 2025 recipe (uapd/train/config.py).
+epochs = 12
+patience = 3
+keep_epochs = true

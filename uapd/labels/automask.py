@@ -201,19 +201,30 @@ def eliminate_sample(
     settings: MaskSettings,
     target: str = "iss",
     minus: Sequence[str] = ("space", "earth"),
+    removed: Sequence[Sequence[Sequence[float]]] = (),
 ) -> list[Annotation]:
-    """``annotations`` with ``target`` redone as: its boxes, less the ``minus`` outlines."""
+    """``annotations`` with ``target`` redone as: its boxes, less the ``minus`` outlines.
+
+    ``removed`` are pieces a person erased (``removed_pieces``): they are taken
+    out as well, so an erased piece does not come back.
+    """
+    import cv2
+
     height, width = shape
     area = np.zeros(shape, np.uint8)
     for x1, y1, x2, y2 in boxes:
         area[max(int(y1), 0) : int(np.ceil(y2)), max(int(x1), 0) : int(np.ceil(x2))] = 255
     area[fill_annotations(shape, annotations, minus) > 0] = 0
+    for points in removed:
+        if len(points) >= 3:
+            cv2.fillPoly(area, [np.array(points, np.float64).round().astype(np.int32)], 0)
     polygons, _ = mask_to_polygons(area > 0, (0, 0, width, height), settings)
-    # Outlines a person added for the target are kept beside what is left over.
+    # Outlines a person added for the target, or carried here from another frame
+    # (uapd.labels.follow), are kept beside what is left over.
     out = [
         a
         for a in annotations
-        if a.label.lower() != target.lower() or a.source.startswith(SOURCE_HUMAN)
+        if a.label.lower() != target.lower() or a.source.startswith((SOURCE_HUMAN, "followed"))
     ]
     for points in polygons:
         xs, ys = [p[0] for p in points], [p[1] for p in points]
@@ -235,6 +246,17 @@ def read_elimination(folder: Path) -> dict[str, Any] | None:
             return json.load(fh)
     except (OSError, ValueError):
         return None
+
+
+def write_elimination(folder: Path, stored: dict[str, Any]) -> None:
+    with open(Path(folder) / ELIMINATION_FILE, "w", encoding="utf-8") as fh:
+        json.dump(stored, fh)
+
+
+def removed_pieces(stored: dict[str, Any] | None, name: str) -> list[Any]:
+    """The pieces of the eliminated class a person erased from image ``name``:
+    outlines kept in ``elimination.json`` under "removed", per image."""
+    return list((stored or {}).get("removed", {}).get(name, []))
 
 
 def eliminate_folder(
@@ -289,7 +311,15 @@ def eliminate_folder(
                 raise LabelError(f"could not read image {sample.image}")
             shape = image.shape[:2]  # the frames of one folder share a size
         boxes = stored["boxes"].get(sample.image.name, [])
-        annotations = eliminate_sample(sample.annotations, boxes, shape, settings, target, minus)
+        annotations = eliminate_sample(
+            sample.annotations,
+            boxes,
+            shape,
+            settings,
+            target,
+            minus,
+            removed_pieces(stored, sample.image.name),
+        )
         samples.append(Sample(sample.image, tuple(annotations), sample.group))
         if wanted and image is not None:
             sheet.append(draw_annotations(image, annotations))
@@ -468,6 +498,7 @@ def fix_space_folder(
                     image.shape[:2],
                     settings,
                     stored["target"],
+                    removed=removed_pieces(stored, sample.image.name),
                 )
         samples.append(Sample(sample.image, tuple(annotations), sample.group))
         if review_frames and number % step == 0 and len(sheet) < review_frames:

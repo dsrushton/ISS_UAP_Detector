@@ -1,0 +1,30 @@
+# Training settings (uapd train --config), not a detector profile.
+# Box model for lens flares, total darkness, the sun and the no-feed screen only.
+# Space, earth and the station are the outline model's now. Started with
+# profiles/train-boxes-ltsn.sh, which lists the folders; runs are noted in
+# docs/BOX_RUNS.md.
+#
+# Everything not set here is the January 2025 recipe (uapd/train/config.py).
+kind = "rcnn-boxes"
+classes = ["lf", "td", "sun", "nofeed"]
+
+# Training frames are flipped at random, left-right and top-bottom (the outline
+# runs showed that training upright only and validating on flips misleads).
+# Validation is not flipped: today's no-feed chunk, held out whole (footage the
+# model in use has never seen either, so the comparison on it is fair), and a
+# twentieth of every other folder picked at random (near copies of training
+# frames: they show fit).
+val_folders = ["data/collected/frames/20261207-212106_f0041"]
+val_folders_and_split = true
+val_split = "random"
+val_fraction = 0.05
+hflip = true
+vflip = true
+
+# Runs until it stops improving: 4 epochs in a row with no new best.
+epochs = 40
+patience = 4
+
+# As train-boxes-ltsn.toml, keeping the weights of every epoch (epoch-01.pth, ...),
+# so an early epoch can be compared with a late one.
+keep_epochs = true

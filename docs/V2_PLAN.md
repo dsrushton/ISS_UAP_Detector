@@ -48,7 +48,7 @@ uapd/
   config.py          typed config object, loaded from a versioned profile file; no import-time snapshots
   sources/           youtube, file, frame folder — one FrameSource interface
   framestate.py      nofeed / darkness
-  regions/           base interface, rcnn.py (V1 weights), yolo_seg.py (later)
+  regions/           base interface, rcnn.py (V1 weights), yolo_seg.py (outlines and YOLO boxes)
   candidates.py      contour/brightness generator, ported from V1 detect_anomalies
   tracking.py        IoU tracker, track features
   events.py          event lifecycle, pre/post buffer
@@ -300,3 +300,36 @@ From a review of the trainers. Checked against the code; nothing here is built y
 - `workers` is 0 by default (`uapd/train/config.py`), so every frame is read and decoded on the main thread; from the NTFS drive an epoch took about 13 minutes on the RTX 3060. To do: a `--workers` flag and a higher default on Linux. Copying the frames to the Linux disk helps as much again.
 - Taking every Nth frame of each folder per epoch, with the offset moving each epoch, would shorten epochs so that validation and early stopping act more often. It does not reduce overfitting for the same number of steps; more varied folders do that.
 - `scheduler.step()` runs even when the gradient scaler skips an optimizer step. The schedule is a function of the step count, so this is harmless; a non-finite loss already stops the run. No change planned.
+
+## 13. Parked: brief flashes starting recordings, and duplicate frames (noted 27 November 2026)
+
+Not fixed. A change of `tracking.confirm_frames` from 3 to 5 was tried and rolled back the same evening in favour of the approach below, to be taken up later.
+
+**What was seen.** On the evening of 27 November 2026, in a very dark and noisy scene, 36 of 38 recordings were started only by a track that lasted 3 or 4 feed frames. The persistence rule itself (`tracking.confirm_frames = 3`) had not changed.
+
+**Why.** The live feed is 30 fps camera footage sent at 60 fps: each camera frame arrives twice (292 of 600 frames of a live grab were copies of the frame before; the copies differ only by a line along the top edge). A one-camera-frame flash is therefore seen on 2 feed frames. A different flash within `match_distance` (20 px) on the next camera frame is linked to it and makes the third. In those short tracks the spot jumps 17 to 60 px partway through. In a scene with a flash on about one frame in five this happens constantly.
+
+**The approach to build (the user's).** Do not process the duplicate frames at all: detect and track on each camera frame once, then double the frames again afterwards for the window, the recording and the restream. Persistence is then counted in real camera frames, and the detector does half the work.
+
+**For reference, the stopgap that was measured.** Replaying the 38 recordings' saved candidates through the tracker: recordings started only by a brief track were 36 at 3 frames, 14 at 4, 6 at 5 and 6 at 6; all 106 long-lived tracks were kept at every setting. Linking only within 6 px (at 3 frames) left 26. On the planted-dot demo the dot was still found on 418 of 422 frames at 5, against 420 at 3.
+
+**Open points.** How to recognise a copy reliably (the top-edge line changes on every frame, so compare the picture below it); what to do when the feed is not doubled (a recorded clip at its true frame rate); the frame counts in `capture` and `regions.cycle_frames` are in feed frames today. The same evening's scene was very dark (mean brightness 13 of 255) and neither region model reported total darkness, which belongs with section 11.
+
+## 13. YOLO box model (built 8 December 2026)
+
+A third kind of region model, `yolo-boxes`: boxes only, like the Faster R-CNN, from the same library as the outline model. It exists because the box model's job has shrunk to lens flares, total darkness, the sun and the no-feed screen (the outline model has space, Earth and the station), and a YOLO model is several times faster per frame, so those can be checked more often. Whether it is as good is not known yet; runs are logged in `docs/BOX_RUNS.md`.
+
+- **Train:** `uapd train --kind yolo-boxes`, or "Boxes (YOLO)" on the Retrain page. The trainer is the outline trainer (`uapd/train/yolo_seg.py`, `train_yolo`) with box label lines, the detection start weights (`yolo11s.pt`, downloaded once) and box mAP as the score shown. A label with an outline is trained as the box around it. `profiles/train-boxes-ltsn-yolo.sh` is the first run's setup.
+- **Detect:** the manifest's `kind` picks `YoloBoxRegionModel` (`uapd/regions/yolo_seg.py`). It goes in either model field, so the pairing "outline model first, box model second" works with it as with `best_map_model.pth`.
+- **Confidence:** one value for every class, `model_args.confidence` in the manifest (0.4 if absent), and `model_args.class_confidence` (`{"lf": 0.7}`) for single classes. This applies to the outline model as well. `RegionConfig.thresholds`, including the 0.99 for lens flares, are the Faster R-CNN's and are not used.
+- **Total darkness** is labelled where the dark is, not always over the whole frame, and the detector acts when it covers half. A box model that finds darkness as it starts is wanted, so stitched training pictures (mosaic) are left on.
+- **Not built:** scoring the model in use beside a YOLO run (`--baseline` is the Faster R-CNN trainer's). To compare a YOLO box model with a Faster R-CNN one, score both the same way on the same frames after training.
+- **Before it replaces anything:** try it on a night clip (the model in use calls the night side total darkness, which stops detection, and that is wanted) and set its confidences on live clips. It is a challenger like any trained model.
+
+## 14. Later: more classes for the box model (idea, 8 December 2026)
+
+Not planned or started; noted so it is not forgotten. With space, Earth and the station handled by the outline model, the box model has room for more prosaic things to rule out, added as footage of them turns up:
+
+- the moon;
+- large patches of glare;
+- small shadowed pieces of the station.

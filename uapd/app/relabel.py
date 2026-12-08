@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import threading
 import tkinter as tk
+from collections import Counter
 from pathlib import Path
 from tkinter import filedialog, ttk
 from typing import Any
@@ -43,6 +44,7 @@ from uapd.labels import (
     load_folder,
 )
 from uapd.labels.automask import REVIEW_FOLDER, draw_annotations, sam_point_masker
+from uapd.labels.follow import carry_forward, extend_still
 from uapd.labels.review import (
     VERDICT_DRAFT,
     VERDICT_OK,
@@ -51,6 +53,7 @@ from uapd.labels.review import (
     read_review,
     write_review,
 )
+from uapd.labels.stills import STILL_FILE
 
 PAD = 8
 MARK = {VERDICT_OK: "ok ", VERDICT_REJECT: "REJ", VERDICT_DRAFT: "new", None: "   "}
@@ -190,6 +193,7 @@ class FramesTab(ttk.Frame):
         self.page = page
         self.folders: list[Path] = []
         self.reviews: dict[Path, Review] = {}
+        self._keep: str | None = None  # the frame to stay on when labels are reloaded
         self.labels: FolderLabels | None = None
         self.folder: Path | None = None
         self.index = 0
@@ -271,12 +275,24 @@ class FramesTab(ttk.Frame):
         ).pack(side="left", padx=4)
         self.undo_button = ttk.Button(editing, text="Undo last edit (u)", command=self.undo_edit)
         self.undo_button.pack(side="right")
+        ttk.Button(
+            editing, text="Extend to following frames (e)", command=self.extend_forward
+        ).pack(side="right", padx=4)
+        ttk.Button(editing, text="Add the rest of the chunk (a)", command=self.add_chunk).pack(
+            side="right"
+        )
         ttk.Label(
             right,
             text="Right-click removes the outline or box under the pointer. In folders made "
             "by uapd masks the station (green) is whatever is left of its box after space and "
-            "Earth, so fix a wrong station there by adding the Earth or space it covers. "
+            "Earth: add the Earth or space it wrongly covers, or right-click a piece of it to "
+            "erase that piece for good. "
             "td and nofeed label the whole frame with one click. "
+            "Extend puts this frame's outlines on every frame after it, moved to follow the "
+            "station; boxes on those frames stay as they are, and u undoes it. "
+            "A new folder of stills holds half a second of its chunk: once the still is "
+            "labelled, Add the rest of the chunk brings in the other frames of the five "
+            "seconds, labelled from the still. "
             "Number keys 1 to 8 choose the class.",
             style="Hint.TLabel",
             wraplength=900,
@@ -290,7 +306,9 @@ class FramesTab(ttk.Frame):
             self,
             text="Keys: left/right = frame, shift+left/right = 10 frames, up/down = folder, "
             "space = hide or show the labels, o = folder ok, x = reject folder, f = flag frame, "
-            "u = undo the last edit. Folders marked new are fresh stills: they are left out of "
+            "u = undo the last edit, e = extend this frame's outlines to the following frames, "
+            "a = add the rest of the chunk to a folder of stills. "
+            "Folders marked new are fresh stills: they are left out of "
             "training until marked ok.",
             style="Hint.TLabel",
             wraplength=1000,
@@ -559,10 +577,7 @@ class FramesTab(ttk.Frame):
         else:
             found = edit.annotation_at(sample, point)
             if found is None:
-                self.info.set(
-                    "Nothing to remove there. A station found by elimination is what is "
-                    "left over: add the Earth or space it wrongly covers instead."
-                )
+                self.info.set("Nothing to remove there: no outline or box is under the pointer.")
                 return
             what = "outline" if found.kind == "polygon" else "box"
             self.info.set(f"Removing the {found.label} {what} on {where}...")
@@ -570,6 +585,57 @@ class FramesTab(ttk.Frame):
             def work(progress: Any) -> str:
                 done = edit.remove_at(folder, point, found.label, found.kind, frames, progress)
                 return f"Removed the {found.label} {what} on {done} frame(s)."
+
+        self.run_edit(work)
+
+    def add_chunk(self) -> None:
+        """Bring the rest of the chunk into a folder of stills, labelled from the still."""
+        if not self.editable():
+            return
+        folder = self.folder
+        if not (folder / STILL_FILE).is_file():
+            self.info.set(
+                "This folder was not made from a collected chunk, so there are no more "
+                "frames to add. Use Extend to following frames to carry labels along it."
+            )
+            return
+        self._keep = self.labels.samples[self.index].image.name
+        self.info.set(f"Adding the rest of the chunk to {folder.name}...")
+
+        def work(progress: Any) -> str:
+            done = extend_still(folder)
+            if not done["frames_added"] and not done["frames_left_out"]:
+                return "The whole chunk is already here."
+            total = done["frames_before"] + done["frames_added"]
+            note = (
+                f"Added {done['frames_added']} frames labelled from the still; the folder "
+                f"now holds {total}. Look through them, then mark the folder ok."
+            )
+            if done["frames_left_out"]:
+                reasons = Counter(item["reason"].split(" (")[0] for item in done["left_out"])
+                why = "; ".join(f"{n}: {reason}" for reason, n in reasons.items())
+                note += f" {done['frames_left_out']} frames were left out ({why})."
+            return note
+
+        self.run_edit(work)
+
+    def extend_forward(self) -> None:
+        """Put the outlines of the frame shown on every frame after it."""
+        if not self.editable():
+            return
+        name = self.labels.samples[self.index].image.name
+        folder = self.folder
+        self.info.set(f"Extending the outlines of {name} to the frames after it...")
+
+        def work(progress: Any) -> str:
+            done = carry_forward(folder, name, progress)
+            if not done["changed"] and not done["kept"]:
+                return "Nothing to extend: this is the last frame, or it has no outlines."
+            note = f"Put the outlines of {name} on {done['changed']} following frame(s)."
+            if done["kept"]:
+                why = "; ".join(f"{n}: {reason}" for reason, n in done["reasons"].items())
+                note += f" {done['kept']} kept their own labels ({why})."
+            return note
 
         self.run_edit(work)
 
@@ -617,7 +683,16 @@ class FramesTab(ttk.Frame):
         except (LabelError, OSError) as exc:
             self.info.set(str(exc))
             return
-        self.index = min(self.index, max(len(self.labels.samples) - 1, 0))
+        # Frames may have been added: stay on the frame that was shown.
+        names = [sample.image.name for sample in self.labels.samples]
+        keep, self._keep = self._keep, None
+        if keep in names:
+            self.index = names.index(keep)
+        self.index = min(self.index, max(len(names) - 1, 0))
+        self.slider.configure(to=max(len(names) - 1, 0))
+        if self.folder in self.reviews and self.folder not in self.plain:
+            self.reviews[self.folder] = read_review(self.folder)
+            self._refresh_row(self.folder)
         self.show_frame()
 
     def undo_edit(self) -> None:
@@ -660,6 +735,8 @@ class FramesTab(ttk.Frame):
             "x": lambda: self.mark(VERDICT_REJECT),
             "f": self.flag_frame,
             "u": self.undo_edit,
+            "e": self.extend_forward,
+            "a": self.add_chunk,
         }
         if self.busy:
             return

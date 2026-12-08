@@ -244,3 +244,116 @@ def test_app_commands_for_collecting_and_first_labels(tmp_path):
 
     args = build_parser().parse_args(["collect", "--max-chunks", "2"])
     assert (args.source, args.chunk_seconds, args.every_seconds) == (None, 5.0, 60.0)
+
+
+def make_moving_clip(path, frames=40, size=(240, 160), shift_from=None, jump_at=None):
+    """A textured block (the station) on black; it slides right one pixel a frame
+    from ``shift_from`` on, and is replaced by another picture from ``jump_at`` on."""
+    rng = np.random.default_rng(0)
+    block = cv2.resize(rng.integers(40, 255, (12, 16), np.uint8), (96, 72), interpolation=0)
+    other = cv2.resize(rng.integers(40, 255, (12, 16), np.uint8), (96, 72), interpolation=0)
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 60, size)
+    for n in range(frames):
+        image = np.zeros((size[1], size[0]), np.uint8)
+        x = 60 + (max(n - shift_from, 0) if shift_from is not None else 0)
+        image[40:112, x : x + 96] = other if jump_at is not None and n >= jump_at else block
+        writer.write(cv2.cvtColor(image, cv2.COLOR_GRAY2BGR))
+    writer.release()
+    return path
+
+
+def labelled_still(tmp_path, spread=0.1, **clip):
+    from uapd.labels import KIND_POLYGON, Annotation, Sample, load_folder
+    from uapd.labels.review import Review, write_review
+    from uapd.labels.store import write_folder
+
+    root = tmp_path / "collected"
+    (root / "chunks").mkdir(parents=True)
+    path = make_moving_clip(root / "chunks" / "20261207-141500.mp4", **clip)
+    folder, _ = export_still(path, 10, root, spread_seconds=spread, step=2)
+    station = Annotation(
+        "iss", (60, 40, 156, 112), KIND_POLYGON, ((60, 40), (156, 40), (156, 112), (60, 112))
+    )
+    space = Annotation(
+        "space",
+        (0, 0, 60, 160),
+        KIND_POLYGON,
+        ((0, 0), (60, 0), (60, 160), (0, 160)),
+        source="human",
+    )
+    samples = [Sample(s.image, (station, space), s.group) for s in load_folder(folder).samples]
+    write_folder(folder, samples)
+    write_review(folder, Review("ok"))
+    return folder
+
+
+def test_a_chunk_is_labelled_from_its_still_and_the_labels_move_with_the_picture(tmp_path):
+    from uapd.labels import load_folder
+    from uapd.labels.follow import extend_still
+    from uapd.labels.review import read_review
+
+    folder = labelled_still(tmp_path, shift_from=20)
+    before = {s.image.name: s.annotations for s in load_folder(folder).samples}
+    summary = extend_still(folder)
+    assert summary["frames_before"] == len(before) and summary["frames_left_out"] == 0
+    after = {s.image.name: s.annotations for s in load_folder(folder).samples}
+    # Every second frame of the 40 is there now; the ones labelled before are untouched.
+    assert len(after) == 20 and all(after[name] == labels for name, labels in before.items())
+    still = after["20261207-141500_f0018.jpg"]
+    assert still[0].source == "followed:20261207-141500_f0010.jpg"
+    assert still[0].box == pytest.approx((60, 40, 156, 112), abs=1.0)
+    # By frame 38 the block has slid 18 px; its outline went with it, and the
+    # space outline still starts at the left edge of the frame.
+    station, space = after["20261207-141500_f0038.jpg"]
+    assert station.box == pytest.approx((78, 40, 174, 112), abs=1.5)
+    assert space.box[0] == 0 and space.box[2] == pytest.approx(78, abs=1.5)
+    # Unchecked labels: the folder is a draft again, so training leaves it out.
+    assert read_review(folder).draft
+    record = json.loads((folder / "still.json").read_text())
+    assert record["extended"]["frames"]["38"]["shift_x"] == pytest.approx(18, abs=1.5)
+    # A second run finds nothing left to add.
+    assert extend_still(folder)["frames_added"] == 0
+
+
+def test_frames_the_still_does_not_describe_are_left_out_with_the_reason(tmp_path):
+    from uapd.labels import load_folder
+    from uapd.labels.follow import extend_still
+
+    folder = labelled_still(tmp_path, jump_at=24)
+    summary = extend_still(folder)
+    names = {s.image.name for s in load_folder(folder).samples}
+    assert "20261207-141500_f0022.jpg" in names and "20261207-141500_f0024.jpg" not in names
+    assert [item["frame"] for item in summary["left_out"]] == list(range(24, 40, 2))
+    record = json.loads((folder / "still.json").read_text())
+    assert record["extended"]["left_out"][0]["reason"]
+
+
+def test_one_frame_s_outlines_are_carried_to_the_frames_after_it(tmp_path):
+    from uapd.labels import Sample, load_folder
+    from uapd.labels.follow import carry_forward
+    from uapd.labels.store import write_folder
+
+    folder = labelled_still(tmp_path, spread=0.5, frames=24, shift_from=12)
+    samples = load_folder(folder).samples
+    names = [s.image.name for s in samples]
+    # The frames after the third have other labels: a stale outline and a flare box.
+    stale = Annotation("earth", (0, 0, 9, 9), KIND_POLYGON, ((0, 0), (9, 0), (9, 9), (0, 9)))
+    flare = Annotation("lf", (5, 5, 20, 20), KIND_BOX)
+    write_folder(
+        folder, [*samples[:3], *(Sample(s.image, (stale, flare), s.group) for s in samples[3:])]
+    )
+
+    done = carry_forward(folder, names[2])
+    assert done == {"changed": len(names) - 3, "kept": 0, "reasons": {}}
+    after = {s.image.name: s.annotations for s in load_folder(folder).samples}
+    # Earlier frames and the frame itself are untouched.
+    assert all(after[n] == s.annotations for n, s in zip(names[:3], samples[:3], strict=True))
+    last = after[names[-1]]
+    assert [a.label for a in last] == ["iss", "space", "lf"]
+    assert last[0].source == f"followed:{names[2]}" and last[2] == flare
+    # The folder holds frames 0 to 22 of the clip; by 22 the block has slid 10 px.
+    assert len(names) == 12
+    assert last[0].box == pytest.approx((70, 40, 166, 112), abs=1.5)
+    assert label_edit.undo(folder)
+    assert load_folder(folder).samples[-1].annotations == (stale, flare)
+    assert carry_forward(folder, names[-1]) == {"changed": 0, "kept": 0, "reasons": {}}

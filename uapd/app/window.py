@@ -19,6 +19,7 @@ POLL_MS = 150
 TRAIN_KINDS = {
     "rcnn-boxes": "Boxes (Faster R-CNN)",
     "yolo-seg": "Outlines (YOLO segmentation)",
+    "yolo-boxes": "Boxes (YOLO)",
 }
 PAD = 12
 

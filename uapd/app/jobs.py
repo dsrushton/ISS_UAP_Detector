@@ -40,8 +40,8 @@ class Settings:
     batch_size: str = "8"
     learning_rate: str = "0.0001"
     compare: bool = True
-    # "rcnn-boxes" or "yolo-seg"; and an optional TOML file of training settings
-    # (held-out folders, patience, image size), which the form's fields override.
+    # "rcnn-boxes", "yolo-seg" or "yolo-boxes"; and an optional TOML file of training
+    # settings (held-out folders, patience, image size), which the form's fields override.
     train_kind: str = "rcnn-boxes"
     train_config: str = ""
     # Relabel

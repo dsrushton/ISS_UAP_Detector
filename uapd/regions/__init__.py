@@ -27,6 +27,7 @@ def load_region_model(weights: str | Path, config: RegionConfig) -> RegionModel:
     """The region model for a weights file, chosen by the kind in its manifest."""
     from uapd.regions.manifest import (
         KIND_RCNN,
+        KIND_YOLO_BOXES,
         KIND_YOLO_SEG,
         LEGACY_MANIFEST,
         ManifestError,
@@ -45,4 +46,8 @@ def load_region_model(weights: str | Path, config: RegionConfig) -> RegionModel:
         from uapd.regions.yolo_seg import YoloSegRegionModel
 
         return YoloSegRegionModel(weights, config)
+    if manifest.kind == KIND_YOLO_BOXES:
+        from uapd.regions.yolo_seg import YoloBoxRegionModel
+
+        return YoloBoxRegionModel(weights, config)
     raise PipelineError(f"{weights}: no region model for kind {manifest.kind!r}")

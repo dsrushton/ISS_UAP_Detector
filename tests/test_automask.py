@@ -178,3 +178,51 @@ def test_click_edits_add_remove_and_undo_and_the_station_follows(tmp_path):
     assert remove_outline(out, (100, 100)) == 0
     assert remove_outline(out, (120, 30), frames=["00000.jpg"]) == 1
     assert station(0)[30, 120] == 255
+
+
+def test_an_erased_piece_of_the_station_stays_erased_and_undo_brings_it_back(tmp_path):
+    from uapd.labels import Annotation, Sample
+    from uapd.labels.automask import eliminate_folder, fill_annotations, read_elimination
+    from uapd.labels.edit import add_box, annotation_at, remove_at, undo
+    from uapd.labels.store import write_folder
+
+    source = make_xml_folder(
+        tmp_path / "in" / "frames_1", frames=3, objects=[("iss", 0, 0, 160, 120)]
+    )
+    out = tmp_path / "out" / "frames_1"
+    out.mkdir(parents=True)
+    samples = []
+    for sample in load_folder(source).samples:
+        copy = out / sample.image.name
+        copy.write_bytes(sample.image.read_bytes())
+        # Space cuts the station's box into a left and a right piece.
+        band = ((70.0, 0.0), (90.0, 0.0), (90.0, 120.0), (70.0, 120.0))
+        samples.append(
+            Sample(copy, (Annotation("space", (70, 0, 90, 120), KIND_POLYGON, band),), group="g")
+        )
+    write_folder(out, samples)
+    eliminate_folder(out, source)
+    names = [s.image.name for s in load_folder(out).samples]
+
+    def station(index):
+        return fill_annotations((120, 160), load_folder(out).samples[index].annotations, ["iss"])
+
+    assert station(0)[60, 30] == 255 and station(0)[60, 130] == 255
+    found = annotation_at(load_folder(out).samples[0], (30, 60))
+    assert found is not None and found.label == "iss"
+    # Right-click the left piece on the first frame only: it goes, the right one stays.
+    assert remove_at(out, (30, 60), "iss", KIND_POLYGON, frames=[names[0]]) == 1
+    assert station(0)[60, 30] == 0 and station(0)[60, 130] == 255
+    assert station(1)[60, 30] == 255
+    assert len(read_elimination(out)["removed"][names[0]]) == 1
+    # A later edit works the station out again, and the erased piece does not come back.
+    assert add_box(out, "lf", (100, 10, 120, 30), frames=[names[0]]) == 1
+    assert station(0)[60, 30] == 0 and station(0)[60, 130] == 255
+    # Undo of the erasing itself brings the piece back, and it stays back.
+    assert undo(out)  # the flare box
+    assert remove_at(out, (130, 60), "iss", KIND_POLYGON) == 3
+    assert station(0)[60, 130] == 0 and station(2)[60, 130] == 0
+    assert undo(out)
+    assert station(2)[60, 130] == 255 and names[2] not in read_elimination(out).get("removed", {})
+    assert add_box(out, "lf", (100, 10, 120, 30), frames=[names[2]]) == 1
+    assert station(2)[60, 130] == 255

@@ -19,6 +19,7 @@ MANIFEST_SCHEMA_VERSION = 1
 
 KIND_RCNN = "faster-rcnn-resnet50-fpn"
 KIND_YOLO_SEG = "yolo-seg"
+KIND_YOLO_BOXES = "yolo-boxes"
 
 # How a cropped BGR frame becomes the model's input.
 # "rgb": channels reversed to RGB, values 0-1. The torchvision model normalises

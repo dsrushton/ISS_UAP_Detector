@@ -3,7 +3,10 @@
 * ``add_outline`` - outline whatever is at a point (with a mask model) and label it.
 * ``add_box`` - label a box a person drew (lens flares and the like).
 * ``remove_outline`` - take away the outline under a point.
-* ``remove_at`` - take away the outline or box under a point.
+* ``remove_at`` - take away the outline or box under a point. A piece of the
+  station found by elimination can be taken away too: it is remembered as erased
+  (``elimination.json``, "removed"), so it stays away when the station is worked
+  out again.
 * ``undo`` - put the labels back as they were before the last edit.
 
 Each edit can cover one frame or every frame of the folder: a clip's camera
@@ -19,11 +22,13 @@ import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
 from uapd.labels import KIND_BOX, KIND_POLYGON, Annotation, LabelError, Sample, load_folder
 from uapd.labels.automask import (
+    ELIMINATION_FILE,
     SOURCE_ELIMINATION,
     SOURCE_HUMAN,
     MaskSettings,
@@ -32,10 +37,13 @@ from uapd.labels.automask import (
     fill_annotations,
     mask_to_polygons,
     read_elimination,
+    removed_pieces,
+    write_elimination,
 )
 from uapd.labels.store import LABELS_FILE, write_folder
 
 UNDO_FILE = "labels.undo.json"
+ELIMINATION_UNDO_FILE = "elimination.undo.json"
 CLICK_SOURCE = f"{SOURCE_HUMAN}-click"
 BOX_SOURCE = f"{SOURCE_HUMAN}-box"
 # A drawn box smaller than this on either side is taken for a slip of the hand.
@@ -59,13 +67,33 @@ def _area(annotation: Annotation) -> float:
     return (x2 - x1) * (y2 - y1)
 
 
+def keep_undo(folder: Path, stored: dict[str, Any] | None = None) -> None:
+    """Keep the labels as they are now for ``undo``, before an edit is saved.
+
+    ``stored`` is the folder's elimination record when the edit changes it too
+    (pieces erased); it is then written, and the record as it was is kept as well.
+    """
+    folder = Path(folder)
+    shutil.copyfile(folder / LABELS_FILE, folder / UNDO_FILE)
+    if stored is None:
+        (folder / ELIMINATION_UNDO_FILE).unlink(missing_ok=True)
+    else:
+        shutil.copyfile(folder / ELIMINATION_FILE, folder / ELIMINATION_UNDO_FILE)
+        write_elimination(folder, stored)
+
+
 def _apply(
     folder: Path,
     frames: Sequence[str] | None,
     change: Callable[[Sample, np.ndarray], list[Annotation] | None],
     progress: Progress | None,
+    erased: dict[str, list[Any]] | None = None,
 ) -> int:
-    """Run ``change`` on the chosen frames and save. Returns how many frames changed."""
+    """Run ``change`` on the chosen frames and save. Returns how many frames changed.
+
+    ``erased`` is filled by ``change``: per image, the pieces of the eliminated
+    class it took away, to be remembered as erased.
+    """
     import cv2
 
     folder = Path(folder)
@@ -75,7 +103,7 @@ def _apply(
     chosen = None if frames is None else set(frames)
     todo = [s for s in labels.samples if chosen is None or s.image.name in chosen]
     stored = read_elimination(folder)
-    changed = 0
+    changed, stored_changed = 0, False
     result: dict[str, Sample] = {}
     for number, sample in enumerate(todo, start=1):
         image = cv2.imread(str(sample.image), cv2.IMREAD_COLOR)
@@ -84,19 +112,26 @@ def _apply(
         annotations = change(sample, image)
         if annotations is not None:
             if stored is not None:
+                pieces = (erased or {}).get(sample.image.name)
+                if pieces:
+                    stored.setdefault("removed", {}).setdefault(sample.image.name, []).extend(
+                        pieces
+                    )
+                    stored_changed = True
                 annotations = eliminate_sample(
                     annotations,
                     stored["boxes"].get(sample.image.name, []),
                     image.shape[:2],
                     ELIMINATION_SETTINGS,
                     stored["target"],
+                    removed=removed_pieces(stored, sample.image.name),
                 )
             result[sample.image.name] = Sample(sample.image, tuple(annotations), sample.group)
             changed += 1
         if progress is not None:
             progress(number, len(todo))
     if changed:
-        shutil.copyfile(folder / LABELS_FILE, folder / UNDO_FILE)
+        keep_undo(folder, stored if stored_changed else None)
         write_folder(folder, [result.get(s.image.name, s) for s in labels.samples])
     return changed
 
@@ -184,8 +219,6 @@ def annotation_at(sample: Sample, point: Sequence[float]) -> Annotation | None:
     x, y = float(point[0]), float(point[1])
     under = []
     for a in sample.annotations:
-        if a.source == SOURCE_ELIMINATION:
-            continue
         if a.kind == KIND_POLYGON:
             if _inside(a.points, point):
                 under.append(a)
@@ -204,6 +237,9 @@ def remove_at(
 ) -> int:
     """Take away the smallest outline or box under ``point`` (of ``label`` and
     ``kind``, if given), in each of ``frames``."""
+    stored = read_elimination(Path(folder))
+    target = str(stored["target"]).lower() if stored else None
+    erased: dict[str, list[Any]] = {}
 
     def change(sample: Sample, image: np.ndarray) -> list[Annotation] | None:
         candidates = replace(
@@ -218,9 +254,15 @@ def remove_at(
         found = annotation_at(candidates, point)
         if found is None:
             return None
+        if found.label.lower() == target and found.source == SOURCE_ELIMINATION:
+            # A piece of the class found by elimination: it would be worked out
+            # again from its box, so it is remembered as erased.
+            x1, y1, x2, y2 = found.box
+            points = found.points or ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
+            erased[sample.image.name] = [[list(p) for p in points]]
         return [a for a in sample.annotations if a is not found]
 
-    return _apply(folder, frames, change, progress)
+    return _apply(folder, frames, change, progress, erased)
 
 
 def outline_at(sample: Sample, point: Sequence[float]) -> Annotation | None:
@@ -267,4 +309,6 @@ def undo(folder: Path) -> bool:
     if not can_undo(folder):
         return False
     shutil.move(folder / UNDO_FILE, folder / LABELS_FILE)
+    if (folder / ELIMINATION_UNDO_FILE).is_file():
+        shutil.move(folder / ELIMINATION_UNDO_FILE, folder / ELIMINATION_FILE)
     return True
