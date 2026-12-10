@@ -30,6 +30,7 @@ Three rules from the plan that govern every change:
   - `labels/` — the contract between labelling and training: `Sample`/`Annotation`, the native `labels.json` format, the labelImg XML reader (the January 2025 labels `best_map_model.pth` was trained on) and the reader for the older CSV label set; `stills.py` turns a frame of a collected chunk into a folder of stills to label, `prelabel.py` gives such a folder its first labels from a region model, `follow.py` adds the rest of the chunk to such a folder with the still's labels moved to follow the station (frames it cannot follow are left out and recorded in `still.json`; the folder goes back to `draft`)
   - `train/` — training. `data.py` (folders → class ids, split, report) and `metrics.py` need no PyTorch; `rcnn.py` is the Faster R-CNN box trainer (the January 2025 script rebuilt; provenance in `docs/V2_PLAN.md` section 10); `__init__.py` holds the trainer registry and the run folder
   - `app/` — the point-and-click app. `window.py` is Tk; `jobs.py` builds command lines and runs each branch as a child process
+  - `app/pilot.py` — `uapd app --pilot` opens the app with a local socket, and `uapd pilot <action>` works the window through it as a person would (see, state, picture, look, click, drag, slide, select, choose, type, key): the real pointer moves (Hyprland), the presses are Tk events on the widget under it, and each answer waits for the page to finish. It is for an assistant reviewing labels and thresholds while the person watches. It refuses Folder OK: that stays the person's decision
   - `cli.py` — the `uapd` command
 - `legacy/` — the V1 live app, with the July 2026 patch set applied (scale fix, 3-point contour minimum, working lens-flare guard, truthful `area`, dead-code cleanup). It is the app that runs day to day until V2 has a live runtime, and the baseline `uapd eval --pipeline legacy-v1` compares against. The original unpatched V1 is on `dev`. New work still goes in `uapd/`.
 - `tests/` — pytest suite
@@ -47,6 +48,7 @@ uapd config
 uapd run                         # V2 live app, run from the repo root (q quits, s restreams, t test frames)
 uapd run path/to/clip.mp4        # the same on a recorded clip
 uapd app                         # point-and-click app: Detect / Broadcast, Relabel, Retrain
+uapd app --pilot                 # the same, and `uapd pilot see` / `click` / `slide lf 0.5` ... can work it
 uapd collect                     # save 5 s of the live feed every 60 s into data/collected/chunks (needs ffmpeg, yt-dlp)
 uapd prelabel data/collected/frames/<still> --weights models/<run>/best.pt   # first labels for a folder of stills
 uapd extend-stills data/collected/frames             # label the rest of each chunk from its still (folders become drafts)

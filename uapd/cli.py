@@ -193,7 +193,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="a folder of stills made in Relabel, or a folder to search for them",
     )
 
-    sub.add_parser("app", help="open the point-and-click app")
+    app = sub.add_parser("app", help="open the point-and-click app")
+    app.add_argument(
+        "--pilot",
+        action="store_true",
+        help="also let 'uapd pilot' work the window (a socket only this user can open)",
+    )
+
+    pi = sub.add_parser(
+        "pilot",
+        help="work a running 'uapd app --pilot' as a person would: look, click, slide",
+        description="Actions: see, state, picture, look, wait, raise, point, click, drag, "
+        "slide, select, choose, type, key. A target is the name 'see' lists, kind:name or "
+        "part of a name.",
+    )
+    pi.add_argument("action")
+    pi.add_argument("target", nargs="?", help="what to act on (for key: the key name)")
+    pi.add_argument("value", nargs="?", help="the value to slide to, choose, select or type")
+    pi.add_argument("--image", help="a point x,y of the picture's image (drag: x1,y1,x2,y2)")
+    pi.add_argument("--at", help="a point within the widget as fractions fx,fy")
+    pi.add_argument("--button", type=int, default=1, help="mouse button (3 = right-click)")
+    pi.add_argument("--shift", action="store_true", help="hold shift (key)")
+    pi.add_argument("--enter", action="store_true", help="press Return after typing")
+    pi.add_argument("--all", action="store_true", help="see: list the fixed hint texts too")
+    pi.add_argument("--out", help="picture, look: the file to write")
+    pi.add_argument("--window", help="look: part of the title of another window to capture")
+    pi.add_argument("--no-wait", action="store_true", help="do not wait for the page to finish")
+    pi.add_argument("--timeout", type=float, default=180.0, help="seconds to wait for the page")
 
     cfg = sub.add_parser("config", help="print the effective V2 configuration as JSON")
     cfg.add_argument("--profile", help="TOML profile to apply over the defaults")
@@ -223,11 +249,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "app":
             from uapd.app import main as app_main
 
-            return app_main()
+            return app_main(pilot=args.pilot)
+        if args.command == "pilot":
+            return _cmd_pilot(args)
     except (PipelineError, SourceError, ConfigError, ValueError, RuntimeError) as exc:
         print(f"uapd: error: {exc}", file=sys.stderr)
         return 2
     return 0
+
+
+def _cmd_pilot(args: argparse.Namespace) -> int:
+    from uapd.app.pilot import send
+
+    request: dict = {"action": args.action, "wait": not args.no_wait, "timeout": args.timeout}
+    for name in ("target", "value", "out", "window"):
+        if getattr(args, name) is not None:
+            request[name] = getattr(args, name)
+    for name in ("image", "at"):
+        if getattr(args, name):
+            request[name] = [float(part) for part in getattr(args, name).split(",")]
+    request.update(button=args.button, shift=args.shift, enter=args.enter, all=args.all)
+    answer = send(request, timeout=args.timeout + 60)
+    print(json.dumps(answer, indent=1))
+    return 0 if answer.get("ok") else 1
 
 
 def _cmd_eval(args: argparse.Namespace) -> int:

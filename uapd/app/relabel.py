@@ -167,6 +167,15 @@ class Picture(ttk.Frame):
             return None
         return px, py
 
+    def canvas_point(self, px: float, py: float) -> tuple[int, int] | None:
+        """A position in the image shown as a canvas position, or None outside it."""
+        if self._image is None or self._placed is None:
+            return None
+        if not (0 <= px <= self._image.shape[1] and 0 <= py <= self._image.shape[0]):
+            return None
+        scale, left, top = self._placed
+        return round(left + px * scale), round(top + py * scale)
+
     def rubber_band(self, start: tuple[int, int] | None, end: tuple[int, int] | None) -> None:
         """Show the box being drawn, in canvas positions; None takes it away."""
         self.canvas.delete("band")
@@ -226,22 +235,25 @@ class FramesTab(ttk.Frame):
         scroll.pack(side="right", fill="y")
         self.listbox.pack(side="left", fill="both", expand=True)
         self.listbox.bind("<<ListboxSelect>>", lambda _event: self.select_folder())
+        self.listbox.pilot_name = "folders"  # names for uapd.app.pilot
         body.add(left, weight=0)
 
         right = ttk.Frame(body)
         body.add(right, weight=1)
         self.picture = Picture(right)
         self.picture.pack(fill="both", expand=True)
+        self.picture.canvas.pilot_name = "picture"
         self.picture.canvas.bind("<ButtonPress-1>", self.press)
         self.picture.canvas.bind("<B1-Motion>", self.drag)
         self.picture.canvas.bind("<ButtonRelease-1>", self.release)
         self.picture.canvas.bind("<Button-3>", lambda event: self.click(event, add=False))
         self.info = tk.StringVar(value="Load a folder of labelled frames.")
-        ttk.Label(right, textvariable=self.info, wraplength=900, justify="left").pack(
-            anchor="w", pady=(4, 0)
-        )
+        info = ttk.Label(right, textvariable=self.info, wraplength=900, justify="left")
+        info.pack(anchor="w", pady=(4, 0))
+        info.pilot_name = "info"
         self.slider = ttk.Scale(right, from_=0, to=0, command=self._slide)
         self.slider.pack(fill="x", pady=4)
+        self.slider.pilot_name = "frame"
 
         controls = ttk.Frame(right)
         controls.pack(fill="x")
@@ -269,9 +281,11 @@ class FramesTab(ttk.Frame):
             side="left"
         )
         self.click_class = tk.StringVar(value=CLICK_CLASSES[0])
-        ttk.Combobox(
+        choice = ttk.Combobox(
             editing, textvariable=self.click_class, values=CLICK_CLASSES, width=7, state="readonly"
-        ).pack(side="left", padx=4)
+        )
+        choice.pack(side="left", padx=4)
+        choice.pilot_name = "class"
         self.whole_folder = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             editing, text="on every frame of this folder", variable=self.whole_folder
@@ -781,6 +795,39 @@ class FramesTab(ttk.Frame):
         write_review(self.folder, review)
         self._refresh_row(self.folder)
         self.show_frame()
+
+    def pilot_state(self) -> dict[str, Any]:
+        """What this tab shows, for ``uapd.app.pilot``: the frame and its labels."""
+        state: dict[str, Any] = {
+            "tab": "Labelled frames",
+            "folder": None if self.folder is None else str(self.folder),
+            "thresholds": self.sliders.values(),
+            "click_class": self.click_class.get(),
+            "every_frame": bool(self.whole_folder.get()),
+        }
+        if self.labels is None or self.folder is None or not self.labels.samples:
+            return state
+        sample = self.labels.samples[self.index]
+        review = self.reviews.get(self.folder)
+        state.update(
+            frame=sample.image.name,
+            image=str(sample.image),
+            index=self.index,
+            frames=len(self.labels.samples),
+            format=self.labels.format,
+            verdict=None if review is None else review.verdict,
+            flagged=review is not None and sample.image.name in review.bad_frames,
+            labels=[
+                {
+                    "label": a.label,
+                    "kind": "outline" if a.kind == "polygon" else "box",
+                    "box": [round(v) for v in a.box],
+                    "source": a.source,
+                }
+                for a in sample.annotations
+            ],
+        )
+        return state
 
     def key(self, name: str, shift: bool) -> None:
         actions = {

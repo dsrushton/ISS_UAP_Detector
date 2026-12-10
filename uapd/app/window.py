@@ -512,7 +512,8 @@ class RetrainPage(Page):
         self.settings.save()
 
 
-def main() -> int:
+def main(pilot: bool = False) -> int:
+    """With ``pilot`` the window can also be worked by ``uapd pilot`` (uapd.app.pilot)."""
     try:
         root = tk.Tk()
     except tk.TclError as exc:
@@ -521,5 +522,13 @@ def main() -> int:
     root.title("ISS UAP Detector")
     root.minsize(760, 560)
     App(root)
+    if pilot:
+        from uapd.app.pilot import Pilot
+
+        listener = Pilot(root)
+        listener.start()
+        print(f"uapd: the pilot is listening at {listener.path}", flush=True)
     root.mainloop()
+    if pilot:
+        listener.stop()
     return 0

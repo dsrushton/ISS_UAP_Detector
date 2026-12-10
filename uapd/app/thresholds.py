@@ -103,6 +103,7 @@ class ThresholdSliders(ttk.Frame):
                     command=lambda v, shown=shown: shown.set(f"{float(v):.2f}"),
                 )
                 scale.grid(row=at, column=column + 1)
+                scale.pilot_name = name  # the name uapd.app.pilot knows this slider by
                 scale.bind("<ButtonRelease-1>", lambda _e, number=number: self.on_change(number))
                 label = ttk.Label(self, textvariable=shown, width=4)
                 label.grid(row=at, column=column + 2, sticky="w")
