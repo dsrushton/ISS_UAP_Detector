@@ -40,10 +40,49 @@ class CombinedRegionModel:
         }
 
     def detect(self, frame: np.ndarray) -> list[Region]:
-        regions = [r for r in self.first.detect(frame) if r.label not in self.second_classes]
-        regions += [r for r in self.second.detect(frame) if r.label in self.second_classes]
+        return self._merge(self.first.detect(frame), self.second.detect(frame))
+
+    def _merge(self, first: list[Region], second: list[Region]) -> list[Region]:
+        regions = [r for r in first if r.label not in self.second_classes]
+        regions += [r for r in second if r.label in self.second_classes]
         regions.sort(key=lambda r: r.score, reverse=True)
         return regions
+
+    # --- thresholds: each model has its own table, for the classes it supplies ----------
+
+    @property
+    def thresholds_version(self) -> int:
+        return self.first.thresholds_version + self.second.thresholds_version
+
+    def thresholds(self) -> dict[str, float]:
+        first, second = self.first.thresholds(), self.second.thresholds()
+        return {
+            **{k: v for k, v in first.items() if k not in self.second_classes},
+            **{k: v for k, v in second.items() if k in self.second_classes},
+        }
+
+    def set_thresholds(self, table: dict[str, float]) -> None:
+        self.first.set_thresholds({k: v for k, v in table.items() if k not in self.second_classes})
+        self.second.set_thresholds({k: v for k, v in table.items() if k in self.second_classes})
+
+    def reload_thresholds(self) -> bool:
+        first, second = self.first.reload_thresholds(), self.second.reload_thresholds()
+        return first or second
+
+    def refilter(self) -> list[Region] | None:
+        first, second = self.first.refilter(), self.second.refilter()
+        if first is None or second is None:
+            return None
+        return self._merge(first, second)
+
+    @property
+    def max_boxes(self) -> int | None:
+        return self.first.max_boxes
+
+    @max_boxes.setter
+    def max_boxes(self, value: int | None) -> None:
+        self.first.max_boxes = value
+        self.second.max_boxes = value
 
     def close(self) -> None:
         self.first.close()

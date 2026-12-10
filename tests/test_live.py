@@ -135,3 +135,14 @@ def test_outlined_regions_are_drawn_as_shapes_and_box_results_are_left_alone(det
     assert shaped.rcnn_boxes["space"] == [[100, 100, 400, 400]]  # put back for the loop
     assert picture[100, 250].tolist() == [0, 0, 255]  # along the outline's top edge
     assert picture[399, 399].tolist() == [0, 0, 0]  # the box's far corner is not drawn
+
+
+def test_changed_thresholds_are_picked_up_and_passed_on(detector, capsys, monkeypatch):
+    seen = []
+    detector.on_thresholds = seen.append
+    monkeypatch.setattr(detector.pipeline, "reload_thresholds", lambda: True)
+    monkeypatch.setattr(detector.pipeline, "thresholds", lambda: {"lf": 0.5})
+    detector.process_frame(feed(), crop_left=LEFT, crop_right=RIGHT)  # frame 0: looked at
+    detector.process_frame(feed(), crop_left=LEFT, crop_right=RIGHT)  # frame 1: not
+    assert seen == [{"lf": 0.5}]
+    assert "Thresholds now: lf 0.50" in capsys.readouterr().out

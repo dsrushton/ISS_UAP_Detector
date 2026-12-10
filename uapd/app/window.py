@@ -256,7 +256,56 @@ class DetectPage(Page):
             wraplength=720,
             justify="left",
         ).pack(anchor="w", pady=(6, 0))
+        self._thresholds_panel()
         self.output_box()
+
+    def _thresholds_panel(self) -> None:
+        from uapd.app.thresholds import ThresholdSliders
+
+        panel = ttk.LabelFrame(self, text="Thresholds", padding=6)
+        panel.pack(fill="x", pady=(PAD, 0))
+        self.sliders = ThresholdSliders(panel, self.save_thresholds)
+        self.sliders.pack(side="left", anchor="nw")
+        side = ttk.Frame(panel)
+        side.pack(side="right", anchor="ne")
+        ttk.Button(side, text="Reset to defaults", command=self.reset_thresholds).pack(anchor="e")
+        ttk.Label(
+            side,
+            text="The score a region needs, by class: lower finds more. A change reaches "
+            "a running detector within a second and is saved beside the weights.",
+            style="Hint.TLabel",
+            wraplength=220,
+            justify="left",
+        ).pack(anchor="e", pady=(4, 0))
+        self._reload: str | None = None
+        for var in (self.weights, self.second_weights, self.profile):
+            var.trace_add("write", lambda *_: self._reload_soon())
+        self.load_sliders()
+
+    def _reload_soon(self) -> None:
+        if self._reload is not None:
+            self.after_cancel(self._reload)
+        self._reload = self.after(500, self.load_sliders)
+
+    def load_sliders(self) -> None:
+        self._reload = None
+        self.collect()
+        self.sliders.load(self.settings)
+
+    def save_thresholds(self, number: int) -> None:
+        from uapd.regions.thresholds import write_thresholds
+
+        try:
+            write_thresholds(self.sliders.models[number].weights, self.sliders.table(number))
+        except OSError as exc:
+            self.write(f"Could not save the thresholds: {exc}")
+
+    def reset_thresholds(self) -> None:
+        from uapd.regions.thresholds import clear_thresholds
+
+        for model in self.sliders.models:
+            clear_thresholds(model.weights)
+        self.load_sliders()
 
     def collect(self) -> None:
         self.settings.source = self.source.get()

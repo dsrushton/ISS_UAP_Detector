@@ -1,6 +1,10 @@
 """When the region model runs, and which regions a frame uses.
 
-Regions are refreshed every ``cycle_frames`` and reused in between.
+Regions are refreshed every ``cycle_frames`` and reused in between. When the
+model's thresholds change in between (``uapd.regions.thresholds``), the regions
+in use are made again from the model's last predictions, without running it. A
+new set of regions is always a new list, which is how the pipeline knows to
+rebuild the search area.
 
 * ``SyncRegions`` runs the model in step with the frames. A run over the same
   footage always gives the same output; used by ``uapd eval``.
@@ -22,6 +26,15 @@ from uapd.regions import RegionModel
 FIRST_RESULT_TIMEOUT = 120.0
 
 
+def _version(model: RegionModel) -> int:
+    return getattr(model, "thresholds_version", 0)
+
+
+def _refilter(model: RegionModel) -> list[Region] | None:
+    refilter = getattr(model, "refilter", None)
+    return refilter() if refilter is not None else None
+
+
 class RegionSchedule(Protocol):
     def update(
         self, frame: np.ndarray, count: int, force: bool = False
@@ -41,13 +54,20 @@ class SyncRegions:
         self.cycle_frames = cycle_frames
         self._regions: list[Region] = []
         self._source: int | None = None
+        self._version = _version(model)  # thresholds the regions were filtered with
 
     def update(
         self, frame: np.ndarray, count: int, force: bool = False
     ) -> tuple[list[Region], int]:
+        version = _version(self.model)
         if force or self._source is None or count - self._source >= self.cycle_frames:
             self._regions = self.model.detect(frame)
             self._source = count
+        elif version != self._version:
+            regions = _refilter(self.model)
+            if regions is not None:
+                self._regions = regions
+        self._version = version
         return self._regions, self._source
 
     def close(self) -> None:
@@ -61,6 +81,7 @@ class BackgroundRegions:
         self._lock = threading.Lock()
         self._regions: list[Region] = []
         self._source: int | None = None
+        self._version = _version(model)  # thresholds the regions were filtered with
         self._submitted: int | None = None
         self._error: BaseException | None = None
         self._first = threading.Event()
@@ -74,6 +95,9 @@ class BackgroundRegions:
             if item is None:
                 return
             frame, count = item
+            # Read first: if the thresholds change while the model runs, the result
+            # counts as made with the old ones and update() filters it again.
+            version = _version(self.model)
             try:
                 regions = self.model.detect(frame)
             except BaseException as exc:  # reported to the caller on its next update
@@ -84,6 +108,7 @@ class BackgroundRegions:
                 # A forced result from a later frame must not be replaced by an older one.
                 if self._source is None or count >= self._source:
                     self._regions, self._source = regions, count
+                    self._version = version
             self._first.set()
 
     def update(
@@ -92,9 +117,11 @@ class BackgroundRegions:
         if self._error is not None:
             raise PipelineError(f"region model failed: {self._error}") from self._error
         if force:
+            version = _version(self.model)
             regions = self.model.detect(frame)
             with self._lock:
                 self._regions, self._source = regions, count
+                self._version = version
             self._submitted = count
             self._first.set()
         elif self._submitted is None or count - self._submitted >= self.cycle_frames:
@@ -109,6 +136,12 @@ class BackgroundRegions:
         if self._error is not None:
             raise PipelineError(f"region model failed: {self._error}") from self._error
         with self._lock:
+            version = _version(self.model)
+            if version != self._version:
+                regions = _refilter(self.model)
+                if regions is not None:
+                    self._regions = regions
+                self._version = version
             return self._regions, self._source
 
     def close(self) -> None:

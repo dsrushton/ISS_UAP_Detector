@@ -27,9 +27,10 @@ from uapd.regions.manifest import (
     ManifestError,
     read_manifest,
 )
+from uapd.regions.thresholds import RCNN_DEFAULT, LiveThresholds, default_thresholds
 
 CLASS_NAMES = LEGACY_CLASSES
-DEFAULT_THRESHOLD = 0.5
+DEFAULT_THRESHOLD = RCNN_DEFAULT
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 
@@ -72,6 +73,11 @@ class RcnnRegionModel:
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self._model = self._load_model()
         self._sha256 = sha256_file(self.weights)
+        # Regions kept per frame; None keeps every one (labelling).
+        self.max_boxes: int | None = config.max_boxes
+        self.live = LiveThresholds(self.weights, default_thresholds(self.manifest, config))
+        self.reload_thresholds()
+        self._raw: tuple[list, list, list] | None = None  # the last frame's predictions
 
     def _load_model(self) -> Any:
         torch = self._torch
@@ -92,7 +98,37 @@ class RcnnRegionModel:
             "classes": list(self.classes),
             "input": self.input,
             "manifest": self.has_manifest,
+            "thresholds": dict(self.live.table),
+            "thresholds_from_file": self.live.from_file,
         }
+
+    # --- thresholds (uapd.regions.thresholds) -------------------------------------------
+
+    @property
+    def thresholds_version(self) -> int:
+        return self.live.version
+
+    def thresholds(self) -> dict[str, float]:
+        return dict(self.live.table)
+
+    def set_thresholds(self, table: dict[str, float]) -> None:
+        self.live.set(table)
+
+    def reload_thresholds(self) -> bool:
+        try:
+            return self.live.reload()
+        except ValueError as exc:
+            raise PipelineError(str(exc)) from exc
+
+    def refilter(self) -> list[Region] | None:
+        """The last frame's predictions under the thresholds as they are now."""
+        raw = self._raw
+        return None if raw is None else self._select(raw)
+
+    def _select(self, raw: tuple[list, list, list]) -> list[Region]:
+        return select_regions(
+            *raw, self.config, self.classes, thresholds=self.live.table, max_boxes=self.max_boxes
+        )
 
     def detect(self, frame: np.ndarray) -> list[Region]:
         torch = self._torch
@@ -100,13 +136,13 @@ class RcnnRegionModel:
         image = model_input(image.permute(2, 0, 1).float() / 255.0, self.input)
         with torch.no_grad():
             prediction = self._model([image])[0]
-        return select_regions(
+        raw = (
             prediction["boxes"].cpu().tolist(),
             prediction["labels"].cpu().tolist(),
             prediction["scores"].cpu().tolist(),
-            self.config,
-            self.classes,
         )
+        self._raw = raw
+        return self._select(raw)
 
     def close(self) -> None:
         self._model = None
@@ -158,15 +194,25 @@ def select_regions(
     scores: list[float],
     config: RegionConfig,
     classes: tuple[str, ...] = LEGACY_CLASSES,
+    thresholds: dict[str, float] | None = None,
+    max_boxes: int | None = -1,
 ) -> list[Region]:
-    """Keep predictions above their class threshold, best first, at most ``max_boxes``."""
+    """Keep predictions above their class threshold, best first, at most ``max_boxes``.
+
+    ``thresholds`` and ``max_boxes`` default to the config's; ``max_boxes=None``
+    keeps every region.
+    """
+    if thresholds is None:
+        thresholds = config.thresholds
+    if max_boxes == -1:
+        max_boxes = config.max_boxes
     regions = []
     for box, label, score in zip(boxes, labels, scores, strict=True):
         name = classes[label]
-        if score > config.thresholds.get(name, DEFAULT_THRESHOLD):
+        if score > thresholds.get(name, DEFAULT_THRESHOLD):
             regions.append(Region(label=name, box=tuple(float(v) for v in box), score=float(score)))
     regions.sort(key=lambda r: r.score, reverse=True)
-    return regions[: config.max_boxes]
+    return regions[:max_boxes]
 
 
 def sha256_file(path: Path) -> str:

@@ -29,6 +29,9 @@ from uapd.pipelines.core import CorePipeline, build_core_pipeline
 LEGACY_DIR = Path(__file__).resolve().parents[2] / "legacy"
 # If the loop falls this far behind schedule, restart the schedule from now.
 PACING_RESET_SECONDS = 0.5
+# Frames between looks at the thresholds files (uapd.regions.thresholds): the Detect
+# page's sliders reach a running detector within this many frames.
+THRESHOLDS_CHECK_FRAMES = 10
 # Key in the legacy results' metadata for region outlines: (label, score, points).
 REGION_OUTLINES = "region_outlines"
 
@@ -44,6 +47,8 @@ class CoreDetector:
         self.transients = 0
         self._count = 0
         self._space_contours: tuple[Any, list] = (None, [])
+        # Called with the new table when the thresholds change during a run.
+        self.on_thresholds: Any = None
 
     # --- the interface the legacy main loop uses -------------------------------------
 
@@ -70,6 +75,8 @@ class CoreDetector:
     ):
         count = self._count
         self._count += 1
+        if count % THRESHOLDS_CHECK_FRAMES == 0:
+            self._check_thresholds()
         if is_test_frame or crop_left is None or crop_right is None:
             cropped = frame  # test frames arrive already cropped
         else:
@@ -96,6 +103,18 @@ class CoreDetector:
             self.pipeline = None
 
     # ---------------------------------------------------------------------------------
+
+    def _check_thresholds(self) -> None:
+        try:
+            changed = self.pipeline.reload_thresholds()
+        except PipelineError as exc:
+            print(f"Thresholds not changed: {exc}")
+            return
+        if changed:
+            table = self.pipeline.thresholds()
+            print("Thresholds now: " + ", ".join(f"{k} {v:.2f}" for k, v in table.items()))
+            if self.on_thresholds is not None:
+                self.on_thresholds(table)
 
     def _to_legacy(self, result: FrameResult, count: int, is_test_frame: bool):
         boxes: dict[str, list] = {}
@@ -266,7 +285,12 @@ def run_live(
                 "pipeline": self.detector.pipeline.describe(),
             }
             buffer_frames = int(config.capture.buffer_seconds * self.fps)
-            return EventLog(SOD_Constants.VIDEO_SAVE_DIR, header, buffer_frames)
+            log = EventLog(SOD_Constants.VIDEO_SAVE_DIR, header, buffer_frames)
+            # The header has the thresholds the run started with; each event lists
+            # the ones in force during it.
+            log.set_thresholds(self.detector.pipeline.thresholds())
+            self.detector.on_thresholds = log.set_thresholds
+            return log
 
     system = LiveSystem()
     try:

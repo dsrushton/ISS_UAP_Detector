@@ -47,6 +47,12 @@ class RegionConfig:
     # Naming a mode overrides it: "rgb-normalized" runs the V1 weights on the input
     # they were trained on. Modes are listed in uapd/regions/manifest.py.
     input: str = "auto"
+    # Outline models only (uapd/regions/fields.py). Cuts into space, the Earth and
+    # the station narrower than this share of the frame width are closed, and
+    # holes in them filled; 0 leaves the masks as the model made them.
+    field_fill: float = 0.03
+    # A hole in space larger than this share of the frame is kept as a hole.
+    space_hole_max: float = 0.02
     thresholds: dict[str, float] = field(
         default_factory=lambda: {
             "space": 0.80,

@@ -112,9 +112,18 @@ def collect_command(settings: Settings) -> list[str]:
     return [*command, "--progress-json"]
 
 
-def prelabel_command(settings: Settings, folder: str | Path) -> list[str] | None:
+def prelabel_command(
+    settings: Settings,
+    folder: str | Path,
+    frames: list[str] | None = None,
+    thresholds: dict[str, float] | None = None,
+) -> list[str] | None:
     """The command that gives a folder of stills its first labels from the Detect
-    page's model, or None when that model's weights are not there."""
+    page's model, or None when that model's weights are not there.
+
+    ``frames`` labels only those frames; ``thresholds`` sets score thresholds by
+    class for this pass.
+    """
     weights = settings.weights.strip()
     if not weights or not (REPO_ROOT / weights).is_file():
         return None
@@ -124,6 +133,10 @@ def prelabel_command(settings: Settings, folder: str | Path) -> list[str] | None
         command += ["--second-weights", second]
     if settings.profile.strip():
         command += ["--profile", settings.profile.strip()]
+    for name in frames or ():
+        command += ["--frame", name]
+    for name, value in (thresholds or {}).items():
+        command += ["--threshold", f"{name}={value:.2f}"]
     return command
 
 

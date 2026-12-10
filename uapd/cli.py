@@ -166,6 +166,20 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--weights", default="best_map_model.pth", help="region model weights")
     pl.add_argument("--second-weights", help=SECOND_HELP)
     pl.add_argument("--profile", help="TOML profile to apply over the defaults")
+    pl.add_argument(
+        "--frame",
+        action="append",
+        metavar="NAME",
+        help="label only this frame of the folder (an image file name); may be repeated",
+    )
+    pl.add_argument(
+        "--threshold",
+        action="append",
+        default=[],
+        metavar="CLASS=VALUE",
+        help="score threshold of a class for this pass, e.g. iss=0.2 (lower finds more); "
+        "may be repeated. The rest are the model's own (uapd/regions/thresholds.py)",
+    )
 
     ex = sub.add_parser(
         "extend-stills",
@@ -386,17 +400,31 @@ def _cmd_prelabel(args: argparse.Namespace) -> int:
         from uapd.regions.combined import CombinedRegionModel
 
         model = CombinedRegionModel(model, load_region_model(args.second_weights, config.regions))
+    # Labelling takes everything above the thresholds: max_boxes is the detector's limit.
+    model.max_boxes = None
+    known = model.thresholds()
+    chosen: dict[str, float] = {}
+    for item in args.threshold:
+        name, _, value = item.partition("=")
+        if name not in known:
+            model.close()
+            raise ValueError(f"--threshold {item}: no class {name!r}; there are {', '.join(known)}")
+        chosen[name] = float(value)
+    model.set_thresholds(chosen)
     described = model.describe()
     parts = [described.get("first", described), described.get("second")]
     hashes = "+".join(str(d.get("weights_sha256", "?"))[:12] for d in parts if d)
     try:
-        counts = prelabel_folder(args.folder, model.detect, source=f"{SOURCE_MODEL}:{hashes}")
+        counts = prelabel_folder(
+            args.folder, model.detect, source=f"{SOURCE_MODEL}:{hashes}", only=args.frame
+        )
     except LabelError as exc:
         raise ValueError(str(exc)) from exc
     finally:
         model.close()
     listed = ", ".join(f"{n} {name}" for name, n in sorted(counts.items())) or "nothing found"
-    print(f"{args.folder}: {listed}. These are the model's guesses; correct them in Relabel.")
+    where = ", ".join(args.frame) if args.frame else args.folder
+    print(f"{where}: {listed}. These are the model's guesses; correct them in Relabel.")
     return 0
 
 

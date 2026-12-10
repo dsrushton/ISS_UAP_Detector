@@ -22,6 +22,7 @@ needs nothing beyond OpenCV.
 
 from __future__ import annotations
 
+import subprocess
 import threading
 import tkinter as tk
 from collections import Counter
@@ -33,7 +34,8 @@ import cv2
 import numpy as np
 
 from uapd.app.captures import VERDICT_KEYS, VERDICTS, Capture, list_captures, write_verdict
-from uapd.app.jobs import REPO_ROOT
+from uapd.app.jobs import REPO_ROOT, prelabel_command
+from uapd.app.thresholds import ThresholdSliders
 from uapd.labels import (
     IMAGE_SUFFIXES,
     FolderLabels,
@@ -203,6 +205,7 @@ class FramesTab(ttk.Frame):
         self._work: dict[str, Any] = {}
         self._pressed: tuple[int, int] | None = None
         self._dragging = False
+        self._relabel_again = False  # a slider was moved while an edit was running
 
         top = ttk.Frame(self)
         top.pack(fill="x")
@@ -281,6 +284,21 @@ class FramesTab(ttk.Frame):
         ttk.Button(editing, text="Add the rest of the chunk (a)", command=self.add_chunk).pack(
             side="right"
         )
+        auto = ttk.LabelFrame(right, text="Automatic labels for the frame shown", padding=4)
+        auto.pack(fill="x", pady=(6, 0))
+        self.sliders = ThresholdSliders(auto, lambda _number: self.relabel_frame(), columns=5)
+        self.sliders.pack(side="left", anchor="nw")
+        ttk.Label(
+            auto,
+            text="The score the Detect page's model needs to label a class: lower finds "
+            "more. Letting go of a slider labels this frame again (a few seconds); your "
+            "own outlines and boxes are kept. Extend then puts the result on the frames "
+            "after it.",
+            style="Hint.TLabel",
+            wraplength=250,
+            justify="left",
+        ).pack(side="right", anchor="ne")
+        self.bind("<Map>", lambda _event: self.load_sliders(), add="+")
         ttk.Label(
             right,
             text="Right-click removes the outline or box under the pointer. In folders made "
@@ -639,6 +657,42 @@ class FramesTab(ttk.Frame):
 
         self.run_edit(work)
 
+    def load_sliders(self) -> None:
+        """Sliders for the Detect page's model as that page stands now."""
+        detect = getattr(self.page.app, "pages", {}).get("detect")
+        if detect is not None:
+            detect.collect()
+        self.sliders.load(self.page.settings, keep=True)
+
+    def relabel_frame(self) -> None:
+        """Label the frame shown again with the model, at the sliders' thresholds."""
+        if self.busy:
+            self._relabel_again = True
+            return
+        if not self.editable():
+            return
+        name = self.labels.samples[self.index].image.name
+        command = prelabel_command(
+            self.page.settings, self.folder, frames=[name], thresholds=self.sliders.values()
+        )
+        if command is None:
+            self.info.set("The Detect page's model weights are not there.")
+            return
+        self.info.set(f"Labelling {name} again with the model...")
+
+        def work(_progress: Any) -> str:
+            # A child process, as for a new still: no model is loaded in the window.
+            done = subprocess.run(
+                command, cwd=REPO_ROOT, capture_output=True, text=True, stdin=subprocess.DEVNULL
+            )
+            lines = [line for line in (done.stdout + done.stderr).splitlines() if line.strip()]
+            last = lines[-1] if lines else f"exit code {done.returncode}"
+            if done.returncode != 0:
+                raise RuntimeError(last)
+            return last
+
+        self.run_edit(work)
+
     def run_edit(self, work: Any) -> None:
         """Run an edit in a thread, so the window stays alive while the mask model works."""
         self.busy = True
@@ -670,6 +724,9 @@ class FramesTab(ttk.Frame):
             + "\n"
             + (f"Could not do that: {state['error']}" if state["error"] else state["result"])
         )
+        if self._relabel_again:
+            self._relabel_again = False
+            self.relabel_frame()
 
     def reload_labels(self) -> None:
         if self.folder is None:

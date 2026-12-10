@@ -69,7 +69,7 @@ class CorePipeline:
         self._schedule = schedule(region_model, config.regions.cycle_frames)
         self._tracker = Tracker(config.tracking)
         self._frames_seen = 0
-        self._area_source: int | None = None  # frame the search area was built from
+        self._area_regions: list | None = None  # the regions the search area was built from
         self.search_area: SearchArea | None = None
 
     def describe(self) -> dict[str, Any]:
@@ -82,6 +82,16 @@ class CorePipeline:
             "regions_in_background": self.background,
             "avoid_boxes": [list(box) for box in self.avoid_boxes],
         }
+
+    def thresholds(self) -> dict[str, float]:
+        """The region model's score thresholds as they are now."""
+        read = getattr(self.region_model, "thresholds", None)
+        return read() if read is not None else {}
+
+    def reload_thresholds(self) -> bool:
+        """Apply thresholds files that have changed. True when the thresholds did."""
+        reload = getattr(self.region_model, "reload_thresholds", None)
+        return bool(reload()) if reload is not None else False
 
     def process(self, frame: np.ndarray, index: int) -> FrameResult:
         crop = self.config.frame
@@ -111,7 +121,9 @@ class CorePipeline:
 
         resized = self.search_area is not None and self.search_area.mask.shape != shape
         regions, source = self._schedule.update(cropped, count, force=refresh_regions or resized)
-        if self.search_area is None or source != self._area_source:
+        # A new list means new regions: from a later frame, or the same frame's
+        # predictions under changed thresholds (uapd.regions.schedule).
+        if self.search_area is None or resized or regions is not self._area_regions:
             space = [r for r in regions if r.label == "space"]
             self.search_area = build_search_area(
                 shape,
@@ -119,7 +131,7 @@ class CorePipeline:
                 [r.outline for r in space if r.outline],
                 [r.outline for r in regions if r.label in NOT_SPACE and r.outline],
             )
-            self._area_source = source
+            self._area_regions = regions
 
         regions = list(regions)
         state, notes = frame_state(regions, shape, self.config.regions)

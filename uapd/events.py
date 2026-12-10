@@ -6,6 +6,10 @@ event, and when it stops the event is written as JSON beside the clip.
 
 Only frames on which something happened are kept: a detection, a pending
 detection, a rejected candidate, or a track ending.
+
+The region model's score thresholds can be changed while the app runs. Each
+event lists the thresholds in force during it, with the frame each set applied
+from; the ``pipeline`` entry of the header has those the run started with.
 """
 
 from __future__ import annotations
@@ -33,7 +37,16 @@ class EventLog:
         self._regions: list[Region] | None = None
         self._count = 0
         self._event: dict[str, Any] | None = None
+        # Every set of thresholds of the run, with the frame it applied from.
+        self._thresholds: list[dict[str, Any]] = []
         self.written: list[Path] = []
+
+    def set_thresholds(self, table: dict[str, float]) -> None:
+        """The region model's thresholds from the next frame observed on."""
+        record = {"from_frame": self._count, "thresholds": dict(table)}
+        self._thresholds.append(record)
+        if self._event is not None:
+            self._event["thresholds"].append(record)
 
     def observe(self, result: FrameResult, recording: bool, event_id: str | None) -> None:
         """Record one processed frame. ``event_id`` names the recording in progress."""
@@ -66,6 +79,10 @@ class EventLog:
             self._finish()
 
     def _start(self, event_id: str, count: int) -> None:
+        first = self._recent[0][0] if self._recent else count
+        # The set in force on the event's first frame, and every later one.
+        earlier = [t for t in self._thresholds if t["from_frame"] <= first]
+        thresholds = earlier[-1:] + [t for t in self._thresholds if t["from_frame"] > first]
         self._event = {
             "schema_version": EVENT_SCHEMA_VERSION,
             "event_id": event_id,
@@ -73,9 +90,10 @@ class EventLog:
             **self.header,
             "coordinates": "cropped frame",
             # Frame numbers count frames processed since the app started.
-            "first_frame": self._recent[0][0] if self._recent else count,
+            "first_frame": first,
             "recording_started_frame": count,
             "last_frame": count,
+            "thresholds": thresholds,
             "regions": [_regions_record(self._regions or [], count)],
             "frames": [record for _, record in self._recent],
         }

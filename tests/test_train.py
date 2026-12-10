@@ -309,7 +309,8 @@ def test_a_yolo_box_model_is_loaded_by_its_manifest(tmp_path, monkeypatch):
     model = load_region_model(weights, RegionConfig())
     regions = model.detect(np.zeros((50, 100, 3), np.uint8))
     assert model.describe()["kind"] == KIND_YOLO_BOXES
-    assert model._model.task == "detect" and model._model.options["conf"] == 0.4
+    # The network is run low and filtered afterwards (uapd.regions.thresholds).
+    assert model._model.task == "detect" and model._model.options["conf"] == 0.05
     # The lens flare at 0.5 is under its own confidence of 0.7; no region has an outline.
     assert [(r.label, r.score) for r in regions] == [("td", 0.9), ("lf", 0.8)]
     assert all(not r.outline for r in regions)
