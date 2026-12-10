@@ -290,8 +290,9 @@ class FramesTab(ttk.Frame):
         self.sliders.pack(side="left", anchor="nw")
         ttk.Label(
             auto,
-            text="The score the Detect page's model needs to label a class: lower finds "
-            "more. Letting go of a slider labels this frame again (a few seconds); your "
+            text="Sensitivity by class: higher and the Detect page's model labels more "
+            "of it. Letting go of a slider labels this frame "
+            "again (a few seconds); your "
             "own outlines and boxes are kept. Extend then puts the result on the frames "
             "after it.",
             style="Hint.TLabel",

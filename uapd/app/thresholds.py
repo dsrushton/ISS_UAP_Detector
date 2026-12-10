@@ -1,7 +1,12 @@
 """Sliders for the score thresholds of the Detect page's model or models.
 
 One slider per class, grouped by model; with two models each shows the classes
-it supplies. The values shown are the ones a detector started now would use: the
+it supplies. A slider is a sensitivity, 0 to 0.95: turned up (to the right, the
+number rising) the class is found more readily. The score a region then needs
+is 1 minus the sensitivity, and that score is what ``table`` and ``values``
+return and what is stored.
+
+The values shown are the ones a detector started now would use: the
 model's defaults with the file beside its weights applied
 (``uapd.regions.thresholds``). What a moved slider does is the owner's business:
 the Detect page writes that file, Relabel labels the frame shown again.
@@ -85,13 +90,13 @@ class ThresholdSliders(ttk.Frame):
             variables: dict[str, tk.DoubleVar] = {}
             for place, (name, (value, default)) in enumerate(model.classes.items()):
                 at, column = row + place // self.columns, 3 * (place % self.columns)
-                var = tk.DoubleVar(value=value)
-                shown = tk.StringVar(value=f"{value:.2f}")
+                var = tk.DoubleVar(value=1.0 - value)
+                shown = tk.StringVar(value=f"{1.0 - value:.2f}")
                 ttk.Label(self, text=name).grid(row=at, column=column, sticky="e", padx=(8, 2))
                 scale = ttk.Scale(
                     self,
-                    from_=SCORE_FLOOR,
-                    to=1.0,
+                    from_=0.0,
+                    to=1.0 - SCORE_FLOOR,  # no model returns a score under the floor
                     length=self.length,
                     variable=var,
                     takefocus=0,
@@ -110,11 +115,11 @@ class ThresholdSliders(ttk.Frame):
         ttk.Label(self, text=text, style="Hint.TLabel").grid(row=0, column=0, sticky="w")
 
     def table(self, number: int) -> dict[str, float]:
-        """The values of one model's sliders."""
-        return {name: round(var.get(), 2) for name, var in self._vars[number].items()}
+        """The scores one model's sliders ask for."""
+        return {name: round(1.0 - var.get(), 2) for name, var in self._vars[number].items()}
 
     def values(self) -> dict[str, float]:
-        """Every slider's value by class."""
+        """The score every slider asks for, by class."""
         return {
             name: value
             for number in range(len(self._vars))

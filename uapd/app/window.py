@@ -271,7 +271,8 @@ class DetectPage(Page):
         ttk.Button(side, text="Reset to defaults", command=self.reset_thresholds).pack(anchor="e")
         ttk.Label(
             side,
-            text="The score a region needs, by class: lower finds more. A change reaches "
+            text="Sensitivity by class: higher finds more. A region is kept when its "
+            "score is at least 1 minus the number. A change reaches "
             "a running detector within a second and is saved beside the weights.",
             style="Hint.TLabel",
             wraplength=220,
