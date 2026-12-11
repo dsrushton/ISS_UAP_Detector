@@ -135,3 +135,19 @@ def test_outlined_regions_are_drawn_as_shapes_and_box_results_are_left_alone(det
     assert shaped.rcnn_boxes["space"] == [[100, 100, 400, 400]]  # put back for the loop
     assert picture[100, 250].tolist() == [0, 0, 255]  # along the outline's top edge
     assert picture[399, 399].tolist() == [0, 0, 0]  # the box's far corner is not drawn
+    assert picture[150, 150].tolist() == [0, 0, 0]  # space is a line: nothing inside it
+
+    # Earth and the station are shaded all over, with no line round them, and
+    # where two pieces overlap the shading is no stronger.
+    colours["earth"] = (200, 100, 0)
+    square = ((500.0, 100.0), (700.0, 100.0), (700.0, 300.0), (500.0, 300.0))
+    shifted = tuple((x + 100, y) for x, y in square)
+    result.regions[:] = [
+        Region("earth", (500, 100, 700, 300), 0.9, square),
+        Region("earth", (600, 100, 800, 300), 0.7, shifted),
+    ]
+    shaped = detector._to_legacy(result, 0, False)
+    picture = draw_with_outlines(draw_boxes, np.full_like(frame, 100), shaped, colours)
+    inside, edge, both = (picture[y, x].tolist() for y, x in ((290, 550), (300, 550), (200, 650)))
+    assert inside == edge == both == [130, 100, 70]
+    assert picture[200, 450].tolist() == [100, 100, 100]  # outside is untouched

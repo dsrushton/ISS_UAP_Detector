@@ -31,6 +31,11 @@ LEGACY_DIR = Path(__file__).resolve().parents[2] / "legacy"
 PACING_RESET_SECONDS = 0.5
 # Key in the legacy results' metadata for region outlines: (label, score, points).
 REGION_OUTLINES = "region_outlines"
+# Outlined classes drawn as a see-through fill with no line round them. Where two
+# of these meet, lines would cross and double up; fills just sit side by side.
+# Space keeps its line: it is where objects are looked for, so it stays untinted.
+SHADED_CLASSES = ("earth", "iss")
+SHADE_STRENGTH = 0.3  # 0 leaves the picture as it is, 1 paints the colour solid
 
 
 class CoreDetector:
@@ -146,8 +151,9 @@ def draw_with_outlines(draw_boxes, frame: np.ndarray, detections: Any, colours: 
     """The legacy ``draw_detections`` for results whose regions have outlines.
 
     The legacy drawing runs with the outlined classes' rectangles left out, then
-    each outline is drawn with its label. Results without outlines go straight
-    through, so a box model's picture is unchanged.
+    each shape is drawn with its label: ``SHADED_CLASSES`` as a see-through fill,
+    the others as a line. Results without outlines go straight through, so a box
+    model's picture is unchanged.
     """
     outlines = detections.metadata.get(REGION_OUTLINES)
     if not outlines:
@@ -162,10 +168,24 @@ def draw_with_outlines(draw_boxes, frame: np.ndarray, detections: Any, colours: 
         picture = draw_boxes(frame, detections)
     finally:
         detections.rcnn_boxes, detections.rcnn_scores = kept_boxes, kept_scores
+    # All the shapes of a shaded class are filled together, so pieces that overlap
+    # are tinted once and not twice.
+    for label in SHADED_CLASSES:
+        shapes = [points for name, _, points in outlines if name == label]
+        if not shapes:
+            continue
+        inside = np.zeros(picture.shape[:2], np.uint8)
+        for points in shapes:  # one at a time: filled together, overlaps come out empty
+            cv2.fillPoly(inside, [points], 255)
+        inside = inside.astype(bool)
+        tint = np.array(colours.get(label, (255, 255, 255)), np.float32)
+        mixed = picture[inside] * (1 - SHADE_STRENGTH) + tint * SHADE_STRENGTH
+        picture[inside] = mixed.astype(np.uint8)
     labelled: set[str] = set()
     for label, score, points in outlines:
         colour = colours.get(label, (255, 255, 255))
-        cv2.polylines(picture, [points], True, colour, 2)
+        if label not in SHADED_CLASSES:
+            cv2.polylines(picture, [points], True, colour, 2)
         if label not in labelled:  # one label per class, on its best-scoring piece
             labelled.add(label)
             x, y = points[points[:, 0, 1].argmin(), 0]
