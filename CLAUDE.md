@@ -22,15 +22,19 @@ Three rules from the plan that govern every change:
   - `tracking.py` — links detections into tracks; a track must persist for `tracking.confirm_frames` frames before it counts
   - `pipelines/` — runnable pipelines; `core.py` is V2, `legacy_v1.py` wraps the V1 detector
   - `events.py` — the data file written beside each recording
-  - `runtime/live.py` — the live app: V2 detection behind the legacy window, recorder and restream
+  - `runtime/live.py` — the live app: V2 detection behind the legacy window, recorder and restream. T plays `Config.source.test_clip` (`footage/synth/test_drift.mp4`, made from `profiles/test-drift.objects.json`) in the feed's place, frame for frame, then the legacy test frames; T again stops it. Events recorded meanwhile say so under `test_clip`
+  - `runtime/panel.py` — the live app's control panel, a floating window (Hyprland is asked to float it) in place of the legacy V1 console: a sensitivity slider per class of each region model (writes the thresholds file beside the weights, as the Detect page's do, and re-reads it each second); the candidate gates as number fields and tick boxes, which reach the running detector through `PanelLink.settings` and `CorePipeline.set_candidates` (used at once, saved nowhere, listed in each event file under `candidate_settings`); and a box (F8) that holds the first test frame on screen
+  - `runtime/rawclips.py` — the feed's own frames of each capture, nothing drawn on them, written as `<time>-capture<number>.mp4` with a data file into the collector's chunks folder (`capture.raw_clips_dir`), so false captures can be labelled from the Collected tab. Not written for test clips or a held test frame; deleted with a capture that started on the no-feed card (`capture.nofeed_discard_seconds`)
   - `runtime/collect.py` — the collector: saves a few seconds of the feed every so often, copied without re-encoding (ffmpeg), for labelling. Runs no model
   - `eval/headless.py` — the headless harness
+  - `eval/tune.py` — `uapd tune`: tries settings of the brightness gates on planted clips, region models loaded once; a setting is kept only when it finds more planted objects without more tracks of other things. Writes a challenger profile, changes no default
   - `regions/thresholds.py` — the score threshold of each class of a region model, changeable while it runs, and the file beside the weights that overrides the defaults (`best.thresholds.json`)
   - `regions/manifest.py` — the JSON file beside a weights file: network kind, classes, input preparation, training record
   - `labels/` — the contract between labelling and training: `Sample`/`Annotation`, the native `labels.json` format, the labelImg XML reader (the January 2025 labels `best_map_model.pth` was trained on) and the reader for the older CSV label set; `stills.py` turns a frame of a collected chunk into a folder of stills to label, `prelabel.py` gives such a folder its first labels from a region model, `follow.py` adds the rest of the chunk to such a folder with the still's labels moved to follow the station (frames it cannot follow are left out and recorded in `still.json`; the folder goes back to `draft`)
   - `train/` — training. `data.py` (folders → class ids, split, report) and `metrics.py` need no PyTorch; `rcnn.py` is the Faster R-CNN box trainer (the January 2025 script rebuilt; provenance in `docs/V2_PLAN.md` section 10); `__init__.py` holds the trainer registry and the run folder
   - `app/` — the point-and-click app. `window.py` is Tk; `jobs.py` builds command lines and runs each branch as a child process
-  - `app/pilot.py` — `uapd app --pilot` opens the app with a local socket, and `uapd pilot <action>` works the window through it as a person would (see, state, picture, look, click, drag, slide, select, choose, type, key): the real pointer moves (Hyprland), the presses are Tk events on the widget under it, and each answer waits for the page to finish. It is for an assistant reviewing labels and thresholds while the person watches. It refuses Folder OK: that stays the person's decision
+  - `app/pilot.py` — `uapd app --pilot` opens the app with a local socket, and `uapd pilot <action>` works the window through it as a person would (see, state, picture, look, wait, click, drag, slide, select, choose, type, key, dismiss): the real pointer moves (Hyprland), the presses are Tk events on the widget under it, and each answer waits for the page to finish. It is for an assistant reviewing labels and thresholds while the person watches. It refuses Folder OK and switching the detector to a new model: those stay the person's decisions. The Retrain page has a typed "Folder to add" field so its list can be filled without the file dialog
+  - `synth.py` — synthetic objects (the gate's tripwire): `plant_clip` writes a video with moving dots, ovals and streaks planted on its sky and a truth file beside it; `score` says how many of them an eval report found and what stopped the rest; `plant_folder` copies a folder of labelled frames with objects planted in its space and the labels unchanged (a draft), for training a region model not to take small bright things for lens flares. Objects are drawn on sky only, so the station hides them. Clips for scoring (`footage/synth`) and folders for training (`data/synth/train`) come from different footage and are kept apart
   - `cli.py` — the `uapd` command
 - `legacy/` — the V1 live app, with the July 2026 patch set applied (scale fix, 3-point contour minimum, working lens-flare guard, truthful `area`, dead-code cleanup). It is the app that runs day to day until V2 has a live runtime, and the baseline `uapd eval --pipeline legacy-v1` compares against. The original unpatched V1 is on `dev`. New work still goes in `uapd/`.
 - `tests/` — pytest suite
@@ -45,13 +49,19 @@ ruff check .
 uapd eval path/to/clip.mp4 --weights best_map_model.pth --out reports/clip.core.json
 uapd eval path/to/clip.mp4 --pipeline legacy-v1 --weights best_map_model.pth --out reports/clip.v1.json
 uapd config
-uapd run                         # V2 live app, run from the repo root (q quits, s restreams, t test frames)
+uapd run                         # V2 live app, run from the repo root (q quits, s restreams, t test clip then test frames)
 uapd run path/to/clip.mp4        # the same on a recorded clip
 uapd app                         # point-and-click app: Detect / Broadcast, Relabel, Retrain
 uapd app --pilot                 # the same, and `uapd pilot see` / `click` / `slide lf 0.5` ... can work it
 uapd collect                     # save 5 s of the live feed every 60 s into data/collected/chunks (needs ffmpeg, yt-dlp)
 uapd prelabel data/collected/frames/<still> --weights models/<run>/best.pt   # first labels for a folder of stills
 uapd extend-stills data/collected/frames             # label the rest of each chunk from its still (folders become drafts)
+uapd synth clip footage/x.mp4 --out footage/synth/x.seed1.mp4      # plant objects; writes <out>.truth.json
+uapd synth clip footage/x.mp4 --out footage/synth/test_drift.mp4 --objects-file profiles/test-drift.objects.json   # plant exactly the objects of a file
+uapd eval footage/synth/x.seed1.mp4 --weights ... --frames all --out reports/synth/x.json
+uapd synth score reports/synth/x.json footage/synth/x.seed1.mp4.truth.json   # recall on the planted objects
+uapd tune footage/synth/tune/*.mp4 --weights ... --write-profile profiles/x.toml    # brightness settings against planted clips
+uapd synth frames data/masks-jan/<folder> --out data/synth/train/<name>      # a planted copy to train on (a draft)
 uapd train --data path/to/frames --check             # report what would be trained on
 uapd train --data path/to/frames --baseline best_map_model.pth   # writes models/<run>/best.pth + best.json
 python legacy/SOD_Main.py        # V1 live app, run from the repo root

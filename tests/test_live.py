@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 
 import numpy as np
@@ -135,6 +136,22 @@ def test_outlined_regions_are_drawn_as_shapes_and_box_results_are_left_alone(det
     assert shaped.rcnn_boxes["space"] == [[100, 100, 400, 400]]  # put back for the loop
     assert picture[100, 250].tolist() == [0, 0, 255]  # along the outline's top edge
     assert picture[399, 399].tolist() == [0, 0, 0]  # the box's far corner is not drawn
+    assert picture[150, 150].tolist() == [0, 0, 0]  # space is a line: nothing inside it
+
+    # Earth and the station are shaded all over, with no line round them, and
+    # where two pieces overlap the shading is no stronger.
+    colours["earth"] = (200, 100, 0)
+    square = ((500.0, 100.0), (700.0, 100.0), (700.0, 300.0), (500.0, 300.0))
+    shifted = tuple((x + 100, y) for x, y in square)
+    result.regions[:] = [
+        Region("earth", (500, 100, 700, 300), 0.9, square),
+        Region("earth", (600, 100, 800, 300), 0.7, shifted),
+    ]
+    shaped = detector._to_legacy(result, 0, False)
+    picture = draw_with_outlines(draw_boxes, np.full_like(frame, 100), shaped, colours)
+    inside, edge, both = (picture[y, x].tolist() for y, x in ((290, 550), (300, 550), (200, 650)))
+    assert inside == edge == both == [130, 100, 70]
+    assert picture[200, 450].tolist() == [100, 100, 100]  # outside is untouched
 
 
 def test_changed_thresholds_are_picked_up_and_passed_on(detector, capsys, monkeypatch):
@@ -146,3 +163,87 @@ def test_changed_thresholds_are_picked_up_and_passed_on(detector, capsys, monkey
     detector.process_frame(feed(), crop_left=LEFT, crop_right=RIGHT)  # frame 1: not
     assert seen == [{"lf": 0.5}]
     assert "Thresholds now: lf 0.50" in capsys.readouterr().out
+
+
+def test_the_regions_are_refreshed_once_when_asked(detector):
+    detector.process_frame(feed(), crop_left=LEFT, crop_right=RIGHT)
+    calls = detector.pipeline.region_model.calls
+    detector.refresh_next = True  # a test clip is about to take the feed's place
+    out = detector.process_frame(feed(), crop_left=LEFT, crop_right=RIGHT)
+    assert detector.pipeline.region_model.calls == calls + 1
+    assert out.metadata["test_frame"] is False
+    detector.process_frame(feed(), crop_left=LEFT, crop_right=RIGHT)
+    assert detector.pipeline.region_model.calls == calls + 1
+
+
+def test_the_panel_shows_sensitivity_and_stores_the_score_needed(tmp_path):
+    from uapd.regions.thresholds import ModelThresholds
+    from uapd.runtime.panel import sensitivity, shown_table, threshold
+
+    models = [ModelThresholds(tmp_path / "best.pth", {"lf": (0.99, 0.99), "td": (0.25, 0.25)})]
+    assert shown_table(models) == [{"lf": 0.01, "td": 0.75}]
+    assert threshold(sensitivity(0.4)) == 0.4
+
+
+def test_settings_from_the_panel_are_used_from_the_next_frame(detector, capsys):
+    told = []
+    detector.on_settings = told.append
+    dot = (640, 300, 2, 150)  # 2 px: under the least size of 3
+    for _ in range(4):
+        out = detector.process_frame(feed(dot), crop_left=LEFT, crop_right=RIGHT)
+    assert out.anomalies == []
+    detector.settings.put({"min_dimension": 2, "min_area": 4})
+    for _ in range(4):
+        out = detector.process_frame(feed(dot), crop_left=LEFT, crop_right=RIGHT)
+    assert len(out.anomalies) == 1
+    assert told == [{"min_dimension": 2, "min_area": 4}]
+    assert detector.pipeline.config.candidates.min_dimension == 2
+    assert "Detection settings now: min_dimension 2, min_area 4" in capsys.readouterr().out
+
+    detector.settings.put({"no_such_setting": 1})
+    detector.process_frame(feed(dot), crop_left=LEFT, crop_right=RIGHT)
+    assert "Settings not changed" in capsys.readouterr().out
+    assert told == [{"min_dimension": 2, "min_area": 4}]
+
+
+def test_a_held_test_frame_runs_the_region_model_only_when_asked(detector):
+    cropped = feed()[:, LEFT : 1280 - RIGHT]
+    detector.holding_still = detector.refresh_next = True
+    detector.process_frame(cropped, is_test_frame=True)
+    calls = detector.pipeline.region_model.calls
+    detector.process_frame(cropped, is_test_frame=True)
+    assert detector.pipeline.region_model.calls == calls
+
+
+def test_the_panel_sends_only_what_changed():
+    from uapd.runtime.panel import NUMBERS, SWITCHES, changed
+
+    applied = {"min_contrast": 23, "border_margin": 3, "filter_lf": True}
+    assert changed({"min_contrast": 23, "border_margin": 6, "filter_lf": False}, applied) == {
+        "border_margin": 6,
+        "filter_lf": False,
+    }
+    names = {f.name for f in dataclasses.fields(CONFIG.candidates)}
+    assert {name for name, *_ in NUMBERS} | {name for name, _ in SWITCHES} <= names
+
+
+def test_a_capture_that_started_on_the_no_feed_card_is_deleted(tmp_path):
+    from uapd.runtime.live import delete_capture, started_on_the_card
+
+    # No feed first seen on frame 1000 at 60 frames a second, 2.2 s to look back.
+    assert started_on_the_card(started=900, now=1000, fps=60.0, seconds=2.2)
+    assert not started_on_the_card(started=860, now=1000, fps=60.0, seconds=2.2)  # 2.3 s before
+    assert not started_on_the_card(started=900, now=1000, fps=60.0, seconds=0)  # switched off
+
+    videos, stills = tmp_path / "AVI", tmp_path / "JPG"
+    videos.mkdir()
+    stills.mkdir()
+    for name in ("00007.avi", "00008.avi"):
+        (videos / name).write_bytes(b"x")
+    for name in ("00007-a.jpg", "00007-b.jpg", "00008-a.jpg", "00070-a.jpg"):
+        (stills / name).write_bytes(b"x")
+    gone = delete_capture(videos, stills, 7)
+    assert sorted(p.name for p in gone) == ["00007-a.jpg", "00007-b.jpg", "00007.avi"]
+    assert sorted(p.name for p in videos.iterdir()) == ["00008.avi"]
+    assert sorted(p.name for p in stills.iterdir()) == ["00008-a.jpg", "00070-a.jpg"]
+    assert delete_capture(videos, stills, 7) == []

@@ -24,7 +24,7 @@ def test_profile_overrides_only_what_it_names(tmp_path):
     profile.write_text("[candidates]\nmin_contrast = 15\n\n[regions.thresholds]\nspace = 0.9\n")
     config = Config.load(profile)
     assert config.candidates.min_contrast == 15
-    assert config.candidates.min_area == 25
+    assert config.candidates.min_area == 9
     assert config.regions.thresholds["space"] == 0.9
     assert config.regions.thresholds["earth"] == 0.75
 

@@ -349,47 +349,55 @@ class RetrainPage(Page):
         ttk.Label(self.form, text="Labelled frames").grid(row=0, column=0, sticky="nw", pady=3)
         self.folders = tk.Listbox(self.form, height=5, selectmode="extended")
         self.folders.grid(row=0, column=1, sticky="ew", padx=6)
+        self.folders.pilot_name = "folders"  # names for uapd.app.pilot
         for folder in s.data:
             self.folders.insert("end", folder)
         side = ttk.Frame(self.form)
         side.grid(row=0, column=2, sticky="n")
         ttk.Button(side, text="Add folder...", command=self.add_folder).pack(fill="x")
         ttk.Button(side, text="Remove", command=self.remove_folders).pack(fill="x", pady=3)
+        # A path can be typed as well, so the list can be filled without the file dialog.
+        self.new_folder = tk.StringVar()
+        ttk.Label(self.form, text="Folder to add").grid(row=1, column=0, sticky="w", pady=3)
+        entry = ttk.Entry(self.form, textvariable=self.new_folder)
+        entry.grid(row=1, column=1, sticky="ew", padx=6)
+        entry.bind("<Return>", lambda _event: self.add_typed())
+        ttk.Button(self.form, text="Add", command=self.add_typed).grid(row=1, column=2)
         ttk.Label(
             self.form,
             text="A folder of frames with labels, or a folder that contains such folders.",
             style="Hint.TLabel",
-        ).grid(row=1, column=1, sticky="w", padx=6)
+        ).grid(row=2, column=1, sticky="w", padx=6)
 
-        ttk.Label(self.form, text="Model type").grid(row=2, column=0, sticky="w", pady=3)
+        ttk.Label(self.form, text="Model type").grid(row=3, column=0, sticky="w", pady=3)
         self.kind = tk.StringVar(value=TRAIN_KINDS.get(s.train_kind, TRAIN_KINDS["rcnn-boxes"]))
         ttk.Combobox(
             self.form, textvariable=self.kind, values=list(TRAIN_KINDS.values()), state="readonly"
-        ).grid(row=2, column=1, sticky="ew", padx=6)
-        self.train_config = self.field(3, "Settings file (optional)", s.train_config, browse="file")
+        ).grid(row=3, column=1, sticky="ew", padx=6)
+        self.train_config = self.field(4, "Settings file (optional)", s.train_config, browse="file")
         ttk.Label(
             self.form,
             text="A .toml file with held-out folders, patience and the like. "
             "The fields below override it.",
             style="Hint.TLabel",
-        ).grid(row=4, column=1, sticky="w", padx=6)
-        self.init = self.field(5, "Start from", s.init, browse="file")
+        ).grid(row=5, column=1, sticky="w", padx=6)
+        self.init = self.field(6, "Start from", s.init, browse="file")
         ttk.Label(
             self.form,
             text="coco = the pretrained model (downloaded once), or a weights file.",
             style="Hint.TLabel",
-        ).grid(row=6, column=1, sticky="w", padx=6)
-        self.epochs = self.field(7, "Epochs", s.epochs)
-        self.batch_size = self.field(8, "Batch size", s.batch_size)
-        self.learning_rate = self.field(9, "Learning rate", s.learning_rate)
-        self.out = self.field(10, "Save runs in", s.train_out, browse="folder")
+        ).grid(row=7, column=1, sticky="w", padx=6)
+        self.epochs = self.field(8, "Epochs", s.epochs)
+        self.batch_size = self.field(9, "Batch size", s.batch_size)
+        self.learning_rate = self.field(10, "Learning rate", s.learning_rate)
+        self.out = self.field(11, "Save runs in", s.train_out, browse="folder")
         self.compare = tk.BooleanVar(value=s.compare)
         ttk.Checkbutton(
             self.form,
             text="Score the current model (Detect page) on the same validation frames "
             "(box models only)",
             variable=self.compare,
-        ).grid(row=11, column=1, sticky="w", padx=6, pady=3)
+        ).grid(row=12, column=1, sticky="w", padx=6, pady=3)
 
         buttons = ttk.Frame(self)
         buttons.pack(fill="x", pady=(PAD, 0))
@@ -409,7 +417,9 @@ class RetrainPage(Page):
         self.progress = ttk.Progressbar(status, maximum=1.0)
         self.progress.pack(fill="x")
         self.status = tk.StringVar(value="Not running.")
-        ttk.Label(status, textvariable=self.status).pack(anchor="w")
+        shown = ttk.Label(status, textvariable=self.status)
+        shown.pack(anchor="w")
+        shown.pilot_name = "status"
         self.output_box()
         self.best_weights: str | None = None
 
@@ -417,6 +427,31 @@ class RetrainPage(Page):
         chosen = filedialog.askdirectory(initialdir=str(REPO_ROOT))
         if chosen and chosen not in self.folders.get(0, "end"):
             self.folders.insert("end", chosen)
+
+    def add_typed(self) -> None:
+        """Add the folder typed in the field, if it is there and not listed yet."""
+        typed = self.new_folder.get().strip()
+        if not typed:
+            return
+        given = Path(typed).expanduser()
+        if not (given if given.is_absolute() else REPO_ROOT / given).is_dir():
+            self.status.set(f"There is no folder {typed}.")
+            return
+        if typed not in self.folders.get(0, "end"):
+            self.folders.insert("end", typed)
+        self.new_folder.set("")
+
+    def pilot_state(self) -> dict[str, Any]:
+        """What this page shows, for ``uapd.app.pilot``."""
+        return {
+            "page": "Retrain",
+            "folders": list(self.folders.get(0, "end")),
+            "model_type": self.kind.get(),
+            "running": self.job is not None,
+            "status": self.status.get(),
+            "progress": round(float(self.progress.cget("value")), 4),
+            "best_weights": self.best_weights,
+        }
 
     def remove_folders(self) -> None:
         for index in reversed(self.folders.curselection()):

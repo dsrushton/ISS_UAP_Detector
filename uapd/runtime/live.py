@@ -11,6 +11,7 @@ Run from the repository root; the legacy modules use paths relative to it.
 
 from __future__ import annotations
 
+import queue
 import sys
 import time
 from pathlib import Path
@@ -23,8 +24,10 @@ from uapd import __version__
 from uapd.config import Config
 from uapd.eval.headless import _git_commit
 from uapd.events import EventLog
-from uapd.pipeline import STATE_DARK, FrameResult, PipelineError
+from uapd.pipeline import STATE_DARK, STATE_NOFEED, FrameResult, PipelineError
 from uapd.pipelines.core import CorePipeline, build_core_pipeline
+from uapd.runtime import rawclips
+from uapd.runtime.rawclips import RawClips
 
 LEGACY_DIR = Path(__file__).resolve().parents[2] / "legacy"
 # If the loop falls this far behind schedule, restart the schedule from now.
@@ -34,6 +37,30 @@ PACING_RESET_SECONDS = 0.5
 THRESHOLDS_CHECK_FRAMES = 10
 # Key in the legacy results' metadata for region outlines: (label, score, points).
 REGION_OUTLINES = "region_outlines"
+# Outlined classes drawn as a see-through fill with no line round them. Where two
+# of these meet, lines would cross and double up; fills just sit side by side.
+# Space keeps its line: it is where objects are looked for, so it stays untinted.
+SHADED_CLASSES = ("earth", "iss")
+SHADE_STRENGTH = 0.3  # 0 leaves the picture as it is, 1 paints the colour solid
+
+
+def started_on_the_card(started: int, now: int, fps: float, seconds: float) -> bool:
+    """Whether a capture that started on frame ``started`` began on the no-feed
+    card, given that no feed was first seen on frame ``now``."""
+    return seconds > 0 and fps > 0 and 0 <= now - started <= seconds * fps
+
+
+def delete_capture(video_dir: str | Path, still_dir: str | Path, number: int) -> list[Path]:
+    """Delete capture ``number``: its recording and its stills. Returns what went."""
+    gone = []
+    targets = [Path(video_dir) / f"{number:05d}.avi", *Path(still_dir).glob(f"{number:05d}-*.jpg")]
+    for path in targets:
+        try:
+            path.unlink()
+            gone.append(path)
+        except FileNotFoundError:
+            pass
+    return gone
 
 
 class CoreDetector:
@@ -46,6 +73,17 @@ class CoreDetector:
         self.last_result: FrameResult | None = None
         self.transients = 0
         self._count = 0
+        # Set to run the region model on the next frame, when the picture is about
+        # to change to something else (a test clip starting or ending).
+        self.refresh_next = False
+        # While set, test frames are one still held on screen: the region model is
+        # run when asked (refresh_next), not on every frame.
+        self.holding_still = False
+        # Changes of candidate settings from the control panel, applied before the
+        # next frame; and who is told of each (the event log).
+        self.settings: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
+        self.on_settings: Any = None
+        self.settings_made: dict[str, Any] = {}  # every change so far, latest value
         self._space_contours: tuple[Any, list] = (None, [])
         # Called with the new table when the thresholds change during a run.
         self.on_thresholds: Any = None
@@ -77,12 +115,15 @@ class CoreDetector:
         self._count += 1
         if count % THRESHOLDS_CHECK_FRAMES == 0:
             self._check_thresholds()
+        self._apply_settings()
         if is_test_frame or crop_left is None or crop_right is None:
             cropped = frame  # test frames arrive already cropped
         else:
             cropped = frame[:, crop_left : frame.shape[1] - crop_right]
+        every_frame = is_test_frame and not self.holding_still
+        refresh, self.refresh_next = every_frame or self.refresh_next, False
         result = self.pipeline.process_cropped(
-            cropped, count, avoid_boxes=avoid_boxes or (), refresh_regions=is_test_frame
+            cropped, count, avoid_boxes=avoid_boxes or (), refresh_regions=refresh
         )
         self.last_result = result
         for track in result.ended_tracks:
@@ -103,6 +144,22 @@ class CoreDetector:
             self.pipeline = None
 
     # ---------------------------------------------------------------------------------
+
+    def _apply_settings(self) -> None:
+        while True:
+            try:
+                changes = self.settings.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                stored = self.pipeline.set_candidates(changes)
+            except (PipelineError, TypeError, ValueError) as exc:
+                print(f"Settings not changed: {exc}")
+                continue
+            self.settings_made.update(stored)
+            print("Detection settings now: " + ", ".join(f"{k} {v}" for k, v in stored.items()))
+            if self.on_settings is not None:
+                self.on_settings(stored)
 
     def _check_thresholds(self) -> None:
         try:
@@ -165,8 +222,9 @@ def draw_with_outlines(draw_boxes, frame: np.ndarray, detections: Any, colours: 
     """The legacy ``draw_detections`` for results whose regions have outlines.
 
     The legacy drawing runs with the outlined classes' rectangles left out, then
-    each outline is drawn with its label. Results without outlines go straight
-    through, so a box model's picture is unchanged.
+    each shape is drawn with its label: ``SHADED_CLASSES`` as a see-through fill,
+    the others as a line. Results without outlines go straight through, so a box
+    model's picture is unchanged.
     """
     outlines = detections.metadata.get(REGION_OUTLINES)
     if not outlines:
@@ -181,10 +239,27 @@ def draw_with_outlines(draw_boxes, frame: np.ndarray, detections: Any, colours: 
         picture = draw_boxes(frame, detections)
     finally:
         detections.rcnn_boxes, detections.rcnn_scores = kept_boxes, kept_scores
+    # All the shapes of a shaded class are filled together, so pieces that overlap
+    # are tinted once and not twice.
+    for label in SHADED_CLASSES:
+        shapes = [points for name, _, points in outlines if name == label]
+        if not shapes:
+            continue
+        inside = np.zeros(picture.shape[:2], np.uint8)
+        for points in shapes:  # one at a time: filled together, overlaps come out empty
+            cv2.fillPoly(inside, [points], 255)
+        # Mixed for the whole picture and copied in where the shapes are: several
+        # times quicker than mixing only the pixels inside, which this runs on
+        # every frame.
+        tint = np.empty_like(picture)
+        tint[:] = colours.get(label, (255, 255, 255))
+        mixed = cv2.addWeighted(picture, 1 - SHADE_STRENGTH, tint, SHADE_STRENGTH, 0)
+        cv2.copyTo(mixed, inside, picture)
     labelled: set[str] = set()
     for label, score, points in outlines:
         colour = colours.get(label, (255, 255, 255))
-        cv2.polylines(picture, [points], True, colour, 2)
+        if label not in SHADED_CLASSES:
+            cv2.polylines(picture, [points], True, colour, 2)
         if label not in labelled:  # one label per class, on its best-scoring piece
             labelled.add(label)
             x, y = points[points[:, 0, 1].argmin(), 0]
@@ -231,6 +306,14 @@ def run_live(
     import SOD_Detections
     import SOD_Main
 
+    from uapd.runtime.panel import PanelLink, live_panel
+
+    # The control panel the legacy loop opens, in place of its V1 console.
+    link = PanelLink()
+    SOD_Main.ParameterConsole = live_panel(
+        SOD_Main.ParameterConsole, weights, second_weights, config, link
+    )
+
     def build() -> CorePipeline:
         return build_core_pipeline(weights, config, background=True, second_weights=second_weights)
 
@@ -242,16 +325,114 @@ def run_live(
             super().__init__()
             self.detector.cleanup()  # the V1 detector the base class made
             self.detector = CoreDetector(build, SOD_Detections.DetectionResults)
+            self.detector.settings = link.settings
+            self._holding = False  # the first test frame is held on screen
+            self._frames = 0
+            self._was_recording = False
+            self._capture_started: tuple[int, int] | None = None  # (number, frame)
+            self._state_before: str | None = None
+            self._sweep: tuple[int, int] | None = None  # (number, frame) to tidy again
+            self.raw: RawClips | None = None  # the feed's own frames of each capture
+            self._raw_off = not config.capture.raw_clips_dir
             self.events: EventLog | None = None
             self._frame_due: float | None = None  # when the next frame should be processed
+            self._test_clip: cv2.VideoCapture | None = None
+            self._after_test_clip = False
 
-        def process_frame(self, *args: Any, **kwargs: Any):
+        def start_test_injection(self, *args: Any, **kwargs: Any) -> None:
+            """T: play the test clip, then the test frames; T again stops the clip."""
+            if self._after_test_clip:  # the clip has just played: on to the frames
+                super().start_test_injection(*args, **kwargs)
+                return
+            if self._test_clip is not None:
+                self._end_test_clip()
+                print("\nStopped the test clip, returning to main feed")
+                return
+            clip = Path(config.source.test_clip) if config.source.test_clip else None
+            if clip is not None and clip.is_file():
+                capture = cv2.VideoCapture(str(clip))
+                if capture.isOpened():
+                    self._test_clip = capture
+                    self.detector.refresh_next = True
+                    self._note_test_clip(str(clip))
+                    print(f"\nPlaying test clip {clip} (T stops it)")
+                    return
+                print(f"\nCould not open the test clip {clip}")
+            super().start_test_injection(*args, **kwargs)
+
+        def _end_test_clip(self) -> None:
+            self._test_clip.release()
+            self._test_clip = None
+            self.detector.refresh_next = True
+            self._note_test_clip(None)
+
+        def _note_test_clip(self, clip: str | None) -> None:
+            if self.events is None and self.detector.pipeline is not None:
+                self.events = self._event_log()
+            if self.events is not None:
+                self.events.set_test_clip(clip)
+
+        def _test_clip_frame(self, like: np.ndarray) -> np.ndarray | None:
+            """The clip's next frame, the size of the feed's; None when it has ended."""
+            ok, frame = self._test_clip.read()
+            if not ok:
+                return None
+            if frame.shape[:2] != like.shape[:2]:
+                frame = cv2.resize(frame, (like.shape[1], like.shape[0]))
+            return frame
+
+        def _hold_test_frame(self) -> None:
+            """Start or stop holding the first test frame, as the panel's box says."""
+            if link.hold_test_frame and not self._holding:
+                if not (self.test_images or self.load_test_images()):
+                    print("\nNo test frame to hold")
+                    link.hold_test_frame = False
+                    return
+                if self._test_clip is not None:
+                    self._end_test_clip()
+                self._holding = self.detector.holding_still = True
+                self.detector.refresh_next = True
+                self._note_test_clip("the first test frame, held")
+                print("\nHolding the first test frame (untick the box in the panel to go back)")
+            elif self._holding and not link.hold_test_frame:
+                self._holding = self.detector.holding_still = False
+                self.inject_test_frames = 0
+                self.current_test_image = 0
+                self.detector.refresh_next = True
+                self._note_test_clip(None)
+                print("\nTest frame let go, returning to main feed")
+            if self._holding:
+                # The legacy loop shows test image N while this count is above zero
+                # and moves on when it runs out: keep it where it is.
+                self.current_test_image = 0
+                self.inject_test_frames = 59
+
+        def process_frame(self, frame: np.ndarray, *args: Any, **kwargs: Any):
             self._wait_for_frame_time()
-            outcome = super().process_frame(*args, **kwargs)
+            self._hold_test_frame()
+            if self._test_clip is not None:
+                # The clip takes the feed's place frame for frame, so it is cropped,
+                # searched, shown and recorded exactly as the feed would be.
+                clip_frame = self._test_clip_frame(frame)
+                if clip_frame is None:
+                    self._end_test_clip()
+                    print("\nTest clip finished")
+                    self._after_test_clip = True
+                    try:
+                        self.start_test_injection()
+                    finally:
+                        self._after_test_clip = False
+                else:
+                    frame = clip_frame
+            testing = self._test_clip is not None or self._holding
+            if not testing and frame is not None and not self._raw_off:
+                self._raw_clips().add(frame)
+            outcome = super().process_frame(frame, *args, **kwargs)
             result = self.detector.last_result
             if result is not None and self.video is not None:
                 if self.events is None:
                     self.events = self._event_log()
+                self._drop_capture_of_the_card(result)
                 recording = bool(self.video.recording)
                 number = getattr(self.video, "current_video_number", None)
                 event_id = f"{number:05d}" if recording and number is not None else None
@@ -260,6 +441,62 @@ def run_live(
                 for path in self.events.written[written:]:
                     print(f"Saved event data to {path}")
             return outcome
+
+        def _drop_capture_of_the_card(self, result: FrameResult) -> None:
+            """Delete the capture that started while the no-feed card was still
+            being searched as sky (``capture.nofeed_discard_seconds``)."""
+            self._frames += 1
+            recording = bool(self.video.recording)
+            if recording and not self._was_recording:
+                self._capture_started = (self.video.current_video_number, self._frames)
+                testing = self._test_clip is not None or self._holding
+                if self.raw is not None and not testing and not self._raw_off:
+                    self.raw.start(self.video.current_video_number)
+            elif self._was_recording and not recording and self.raw is not None:
+                self.raw.stop()
+            self._was_recording = recording
+            if self._sweep is not None and self._frames - self._sweep[1] >= 2 * self.fps:
+                # Stills are saved by a worker and may land after the first tidy.
+                delete_capture(
+                    SOD_Constants.VIDEO_SAVE_DIR, SOD_Constants.JPG_SAVE_DIR, self._sweep[0]
+                )
+                self._sweep = None
+            noticed = result.state == STATE_NOFEED and self._state_before != STATE_NOFEED
+            self._state_before = result.state
+            if not noticed or self._capture_started is None:
+                return
+            number, started = self._capture_started
+            limit = config.capture.nofeed_discard_seconds
+            if not started_on_the_card(started, self._frames, self.fps, limit):
+                return
+            self._capture_started = None
+            if recording and self.video.current_video_number == number:
+                self.video.stop_recording()
+                self._was_recording = False
+            if self.capture is not None and self.capture.current_video_number == number:
+                self.capture.current_video_number = None  # no more stills under this number
+            self.events.discard(f"{number:05d}")
+            if self.raw is not None:
+                self.raw.discard(number)
+            delete_capture(SOD_Constants.VIDEO_SAVE_DIR, SOD_Constants.JPG_SAVE_DIR, number)
+            self._sweep = (number, self._frames)
+            age = (self._frames - started) / self.fps
+            print(f"\nNo feed: deleted capture {number:05d}, which started {age:.1f} s before")
+
+        def _raw_clips(self) -> RawClips:
+            if self.raw is None:
+                if not rawclips.available():
+                    print("Raw frames of captures are not being saved: ffmpeg is not installed")
+                    self._raw_off = True
+                header = {
+                    "source": source,
+                    "raw_frames_of_capture": True,
+                    "uapd_version": __version__,
+                    "commit": _git_commit(),
+                }
+                buffer_frames = int(config.capture.buffer_seconds * self.fps)
+                self.raw = RawClips(config.capture.raw_clips_dir, self.fps, buffer_frames, header)
+            return self.raw
 
         def _wait_for_frame_time(self) -> None:
             """Hold the loop to the source frame rate.
@@ -290,6 +527,9 @@ def run_live(
             # the ones in force during it.
             log.set_thresholds(self.detector.pipeline.thresholds())
             self.detector.on_thresholds = log.set_thresholds
+            if self.detector.settings_made:  # changed before there was a log
+                log.set_candidates(self.detector.settings_made)
+            self.detector.on_settings = log.set_candidates
             return log
 
     system = LiveSystem()
@@ -304,6 +544,8 @@ def run_live(
         print(f"\nConnecting to {source} ...")
         system.process_video_stream(source, is_youtube=not is_file)
     finally:
+        if system.raw is not None:
+            system.raw.close()
         if system.events is not None:
             system.events.close()
             for path in system.events.written[-1:]:

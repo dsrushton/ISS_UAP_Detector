@@ -1,0 +1,30 @@
+# Training settings (uapd train --config), not a detector profile.
+# The box model for lens flares, total darkness, the sun and the no-feed screen,
+# as train-boxes-ltsn.toml, with the planted-object folders of data/synth/train
+# added to the data (profiles/train-boxes-ltsn-synth.sh lists the folders; in the
+# app, add data/synth/train to the Retrain page's list).
+#
+# Why: on the planted test clips (footage/synth, scored with uapd synth score)
+# the box model in use calls small round planted objects lens flares at scores
+# near 1.0, and the detector then rejects them as overlap_lf. The planted
+# folders are copies of checked label folders with objects added in their space
+# and the labels unchanged: no flare box is on the objects, so they are examples
+# of "a small bright thing that is not a lens flare".
+#
+# The planted folders are drafts until a person marks them ok in Relabel;
+# uapd train leaves drafts out. Do not train on footage/synth: those clips are
+# the test.
+kind = "rcnn-boxes"
+classes = ["lf", "td", "sun", "nofeed"]
+
+val_folders = ["data/collected/frames/20261207-212106_f0041"]
+val_folders_and_split = true
+val_split = "random"
+val_fraction = 0.05
+hflip = true
+vflip = true
+
+# Runs until it stops improving: 4 epochs in a row with no new best.
+# In the app, set the Epochs field to 40 as well: the form overrides this file.
+epochs = 40
+patience = 4

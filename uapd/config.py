@@ -27,6 +27,9 @@ class ConfigError(ValueError):
 class SourceConfig:
     # The ISS live feed moves to a new video id from time to time; override in a profile.
     live_url: str = "https://www.youtube.com/watch?v=zY-ep8L9KGQ"
+    # Played through the live detector when T is pressed, before the test frames:
+    # a full-frame clip, like the feed. Skipped when the file is not there.
+    test_clip: str = "footage/synth/test_drift.mp4"
 
 
 @dataclass(frozen=True)
@@ -39,8 +42,15 @@ class FrameConfig:
 @dataclass(frozen=True)
 class RegionConfig:
     cycle_frames: int = 120
+    # A frame that differs from the one before by more than this (mean difference
+    # of a 64x48 grey copy, 0 to 255) is a cut to another picture: the region model
+    # is run on it at once and not at its next turn. Frames of one scene differ by
+    # about 1, a cut to the no-feed card or another camera by 25 or more; 15 is a
+    # fair setting. 0 = off.
+    cut_difference: float = 0.0
     max_boxes: int = 10
-    darkness_area_threshold: float = 0.25
+    # A total-darkness region covering more of the frame than this stops the search.
+    darkness_area_threshold: float = 0.4
     max_lens_flares: int = 3
     # How frames are prepared for the region model: "auto" follows the model's
     # manifest (weights with no manifest are the V1 weights and get V1's input).
@@ -69,10 +79,10 @@ class RegionConfig:
 
 @dataclass(frozen=True)
 class CandidateConfig:
-    min_dimension: int = 5
+    min_dimension: int = 3
     max_width: int = 100
     max_height: int = 100
-    min_area: int = 25
+    min_area: int = 9
     max_aspect_ratio: float = 20.0
     min_object_brightness: int = 10
     max_object_brightness: int = 200
@@ -114,6 +124,16 @@ class CaptureConfig:
     buffer_seconds: float = 3.0
     post_detection_seconds: float = 2.1
     save_interval_seconds: float = 2.0
+    # When the region model first says "no feed", a capture that started within
+    # this many seconds is deleted: the model looks every regions.cycle_frames
+    # (2 s), so for that long the no-feed card was being searched as sky and
+    # whatever started a capture on it is not an object. 0 keeps every capture.
+    nofeed_discard_seconds: float = 2.2
+    # The feed's own frames of each capture, nothing drawn on them, are saved as a
+    # clip in this folder (the collector's chunks, so the Collected tab of Relabel
+    # lists them). Empty = not saved. Needs ffmpeg; keeps buffer_seconds of whole
+    # feed frames in memory (about 500 MB at 1280x720, 60 a second).
+    raw_clips_dir: str = "data/collected/chunks"
 
 
 @dataclass(frozen=True)

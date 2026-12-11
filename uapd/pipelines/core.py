@@ -23,10 +23,12 @@ Boxes are in cropped-frame coordinates.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 
 from uapd.candidates import Box, SearchArea, build_search_area, find_candidates
@@ -70,6 +72,7 @@ class CorePipeline:
         self._tracker = Tracker(config.tracking)
         self._frames_seen = 0
         self._area_regions: list | None = None  # the regions the search area was built from
+        self._small: np.ndarray | None = None  # the frame before, small and grey
         self.search_area: SearchArea | None = None
 
     def describe(self) -> dict[str, Any]:
@@ -82,6 +85,40 @@ class CorePipeline:
             "regions_in_background": self.background,
             "avoid_boxes": [list(box) for box in self.avoid_boxes],
         }
+
+    def _cut(self, cropped: np.ndarray) -> float | None:
+        """How much this frame differs from the one before, when that is a cut."""
+        limit = self.config.regions.cut_difference
+        if limit <= 0:
+            return None
+        small = cv2.resize(cropped, (64, 48), interpolation=cv2.INTER_AREA)
+        if small.ndim == 3:
+            small = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        before, self._small = self._small, small
+        if before is None or before.shape != small.shape:
+            return None
+        difference = float(cv2.absdiff(small, before).mean())
+        return round(difference, 1) if difference > limit else None
+
+    def set_candidates(self, changes: dict[str, Any]) -> dict[str, Any]:
+        """Change candidate settings (``CandidateConfig`` fields) from the next frame on.
+
+        Returns the changes as stored. The config is replaced, not edited, so
+        ``describe`` and the fingerprint follow. It is for trying settings on a
+        running detector; whoever calls it records the change (``uapd.events``).
+        """
+        fields = {f.name: f.type for f in dataclasses.fields(self.config.candidates)}
+        stored: dict[str, Any] = {}
+        for name, value in changes.items():
+            if name not in fields:
+                raise PipelineError(f"no candidate setting called {name}")
+            now = getattr(self.config.candidates, name)
+            stored[name] = type(now)(value)
+        if stored.get("morph_kernel_size", 1) < 1:
+            raise PipelineError("morph_kernel_size must be at least 1")
+        candidates = dataclasses.replace(self.config.candidates, **stored)
+        self.config = dataclasses.replace(self.config, candidates=candidates)
+        return stored
 
     def thresholds(self) -> dict[str, float]:
         """The region model's score thresholds as they are now."""
@@ -120,7 +157,13 @@ class CorePipeline:
         self._frames_seen += 1
 
         resized = self.search_area is not None and self.search_area.mask.shape != shape
-        regions, source = self._schedule.update(cropped, count, force=refresh_regions or resized)
+        # The regions in use are up to cycle_frames old. After a cut (the no-feed
+        # card, another camera) they describe a picture that is gone, and whatever
+        # is bright in the new one would be searched as if it were in the old sky.
+        cut = self._cut(cropped)
+        regions, source = self._schedule.update(
+            cropped, count, force=refresh_regions or resized or cut is not None
+        )
         # A new list means new regions: from a later frame, or the same frame's
         # predictions under changed thresholds (uapd.regions.schedule).
         if self.search_area is None or resized or regions is not self._area_regions:
@@ -136,6 +179,8 @@ class CorePipeline:
         regions = list(regions)
         state, notes = frame_state(regions, shape, self.config.regions)
         notes["regions_age"] = count - source
+        if cut is not None:
+            notes["scene_cut"] = cut
         notes["lens_flares"] = sum(1 for r in regions if r.label == "lf")
         result = FrameResult(index=index, state=state, regions=regions, notes=notes)
 

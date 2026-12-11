@@ -513,16 +513,12 @@ class SpaceObjectDetectionSystem:
             # Store timing locally
             self.timing_stats['detection'].append(detection_time)
             
-            # Only log to the logger periodically
-            if log_this_frame:
-                self.logger.log_operation_time('detection', sum(self.timing_stats['detection']) / len(self.timing_stats['detection']))
-                self.timing_stats['detection'] = []
+            self.timing_stats['detection'] = []
+            self.logger.log_operation_time('detection', detection_time)
             
             if detections is None:
                 self.logger.log_error("Detection failed")
-                if log_this_frame:
-                    self.logger.log_operation_time('total_iteration', time.time() - iteration_start)
-                    self.logger.end_frame()
+                self.logger.log_operation_time('total_iteration', time.time() - iteration_start)
                 return True
             
             # Get the cropped frame for display and UI operations
@@ -561,9 +557,8 @@ class SpaceObjectDetectionSystem:
             debug_view_time = time.time() - display_start
             self.timing_stats['debug_view'].append(debug_view_time)
             
-            if log_this_frame:
-                self.logger.log_operation_time('debug_view', sum(self.timing_stats['debug_view']) / len(self.timing_stats['debug_view']))
-                self.timing_stats['debug_view'] = []
+            self.timing_stats['debug_view'] = []
+            self.logger.log_operation_time('debug_view', debug_view_time)
             
             # Create combined view
             combined_frame = self.display.create_combined_view(annotated_frame, debug_view)
@@ -628,15 +623,12 @@ class SpaceObjectDetectionSystem:
             total_iteration_time = time.time() - iteration_start
             self.timing_stats['total_iteration'].append(total_iteration_time)
             
-            if log_this_frame:
-                self.logger.log_operation_time('display', sum(self.timing_stats['display']) / len(self.timing_stats['display']))
-                self.timing_stats['display'] = []
-                
-                self.logger.log_operation_time('total_iteration', sum(self.timing_stats['total_iteration']) / len(self.timing_stats['total_iteration']))
-                self.timing_stats['total_iteration'] = []
-                
-                # End frame timing in logger
-                self.logger.end_frame()
+            # Every frame is logged, so the report can count frames and say how
+            # long the slowest took.
+            self.timing_stats['display'] = []
+            self.timing_stats['total_iteration'] = []
+            self.logger.log_operation_time('display', display_time)
+            self.logger.log_operation_time('total_iteration', total_iteration_time)
 
             # Handle burst capture
             if hasattr(self, 'burst_remaining') and self.burst_remaining > 0:
@@ -838,11 +830,8 @@ class SpaceObjectDetectionSystem:
                 frames_since_log = (frames_since_log + 1) % self.log_interval
                 log_this_frame = frames_since_log == 0
                 
-                # Only log periodically to reduce lock contention
-                if log_this_frame and frame_read_times:
-                    avg_read_time = sum(frame_read_times) / len(frame_read_times)
-                    self.logger.log_operation_time('frame_read', avg_read_time)
-                    frame_read_times = []
+                frame_read_times = []
+                self.logger.log_operation_time('frame_read', read_time)
                 
                 if not ret:
                     consecutive_errors += 1
@@ -886,11 +875,8 @@ class SpaceObjectDetectionSystem:
                 main_loop_time = time.time() - main_loop_start
                 main_loop_times.append(main_loop_time)
                 
-                # Only log periodically to reduce lock contention
-                if log_this_frame and main_loop_times:
-                    avg_loop_time = sum(main_loop_times) / len(main_loop_times)
-                    self.logger.log_operation_time('main_loop_cycle', avg_loop_time)
-                    main_loop_times = []
+                main_loop_times = []
+                self.logger.log_operation_time('main_loop_cycle', main_loop_time)
                 
                 # Key handling is now done in process_frame
                 
@@ -1076,11 +1062,9 @@ class SpaceObjectDetectionSystem:
             frames_since_log = (frames_since_log + 1) % self.log_interval
             log_this_frame = frames_since_log == 0
             
-            # Only log periodically to reduce lock contention
-            if log_this_frame and main_loop_times and self.logger:
-                avg_loop_time = sum(main_loop_times) / len(main_loop_times)
-                self.logger.log_operation_time('main_loop_cycle', avg_loop_time)
-                main_loop_times = []
+            main_loop_times = []
+            if self.logger:
+                self.logger.log_operation_time('main_loop_cycle', main_loop_time)
 
     def load_test_images(self) -> bool:
         """Load all test images from the Test_Image_Collection directory."""

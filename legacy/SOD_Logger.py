@@ -8,7 +8,6 @@ import time
 from datetime import datetime
 import os
 from typing import Dict
-from collections import deque
 
 class StatusLogger:
     """Handles simple logging of key system performance metrics."""
@@ -27,12 +26,18 @@ class StatusLogger:
         self.last_stream_count = 0
         self.last_count_time = time.time()
         
-        # Performance tracking of key operations
-        self.operation_times = {
-            'total_iteration': deque(maxlen=100),  # Total time for detection loop
-            'combined_view': deque(maxlen=100),    # Time for building combined view
-            'main_loop_cycle': deque(maxlen=100),  # Total time for each main loop cycle
-        }
+        # Timings since the last report, one entry per frame for each operation:
+        # [how many, seconds in all, the longest]. The main loop logs every frame.
+        #   frame_read       getting the frame from the source
+        #   detection        the detector
+        #   debug_view       drawing regions on the picture, and the detector's view
+        #   display          putting the picture in the window
+        #   total_iteration  everything done with a frame after it was read
+        #   main_loop_cycle  from one frame to the next, waiting included
+        self._stats = {}
+        self._slow_frames = 0  # frames whose work took longer than one frame lasts
+        self._stats_lock = threading.Lock()
+        self.expected_fps = 0.0
         
         # Ensure logs directory exists
         os.makedirs("./logs", exist_ok=True)
@@ -49,12 +54,9 @@ class StatusLogger:
     
     def end_frame(self):
         """End timing for the current frame and update detection frame count."""
-        if hasattr(self, 'frame_start_time') and self.frame_start_time > 0:
-            total_time = time.time() - self.frame_start_time
-            self.log_operation_time('total_iteration', total_time)
-        
-        # Increment detection frame count
-        self.detection_frame_count += 1
+        # Kept for the main loop's calls. Frames are counted from the timings the
+        # loop logs for every frame, not here: this is only called now and then.
+        pass
         
     def start(self):
         """Start the logger thread."""
@@ -74,9 +76,18 @@ class StatusLogger:
             self.thread = None
             
     def log_operation_time(self, operation: str, duration: float):
-        """Log the duration of a key operation."""
-        if operation in self.operation_times:
-            self.operation_times[operation].append(duration)
+        """Log the duration of one operation on one frame."""
+        with self._stats_lock:
+            entry = self._stats.get(operation)
+            if entry is None:
+                entry = self._stats[operation] = [0, 0.0, 0.0]
+            entry[0] += 1
+            entry[1] += duration
+            if duration > entry[2]:
+                entry[2] = duration
+            if operation == 'total_iteration' and self.expected_fps > 0:
+                if duration > 1.0 / self.expected_fps:
+                    self._slow_frames += 1
         
     def log_stream_frame(self):
         """Increment stream frame counter."""
@@ -98,8 +109,8 @@ class StatusLogger:
             self.start()
             
     def set_expected_fps(self, fps: float):
-        """Set the expected FPS - keeps method for backward compatibility."""
-        pass  # Simplified version doesn't need this
+        """The source's frame rate: how long there is to deal with each frame."""
+        self.expected_fps = float(fps or 0.0)
 
     def log_memory_usage(self):
         """Kept for backward compatibility, does nothing in simplified version."""
@@ -130,52 +141,71 @@ class StatusLogger:
         print("Logger thread stopped")
         
     def _log_performance(self):
-        """Log performance metrics."""
+        """Print and file what happened since the last report."""
         try:
             current_time = time.time()
-            time_since_last = current_time - self.last_count_time
-            
-            # Calculate detection framerate
-            detection_frames = self.detection_frame_count - self.last_detection_count
-            detection_fps = detection_frames / time_since_last if time_since_last > 0 else 0
-            
-            # Calculate stream framerate
+            seconds = current_time - self.last_count_time
+            with self._stats_lock:
+                stats, self._stats = self._stats, {}
+                slow, self._slow_frames = self._slow_frames, 0
             stream_frames = self.stream_frame_count - self.last_stream_count
-            stream_fps = stream_frames / time_since_last if time_since_last > 0 else 0
-            
-            # Calculate average times for operations
-            avg_total_time = 0
-            if self.operation_times['total_iteration']:
-                avg_total_time = sum(self.operation_times['total_iteration']) / len(self.operation_times['total_iteration'])
-            
-            avg_combined_view_time = 0
-            if 'combined_view' in self.operation_times and self.operation_times['combined_view']:
-                avg_combined_view_time = sum(self.operation_times['combined_view']) / len(self.operation_times['combined_view'])
-            
-            # Calculate main loop cycle time
-            avg_main_loop_time = 0
-            if 'main_loop_cycle' in self.operation_times and self.operation_times['main_loop_cycle']:
-                avg_main_loop_time = sum(self.operation_times['main_loop_cycle']) / len(self.operation_times['main_loop_cycle'])
-                
-            # Log to console
-            print(f"\n--- Performance Metrics ({datetime.now().strftime('%H:%M:%S')}) ---")
-            print(f"Detection loop: {detection_fps:.1f} FPS (avg time: {avg_total_time*1000:.1f} ms)")
-            print(f"Combined view: {avg_combined_view_time*1000:.1f} ms per frame")
-            print(f"Main loop cycle: {avg_main_loop_time*1000:.1f} ms per cycle")
-            print(f"Stream output: {stream_fps:.1f} FPS")
-            
-            # Log to file
-            with open(self.log_file, 'a') as f:
-                f.write(f"\n--- {datetime.now()} ---\n")
-                f.write(f"Detection: {detection_fps:.1f} FPS (avg time: {avg_total_time*1000:.1f} ms)\n")
-                f.write(f"Combined view: {avg_combined_view_time*1000:.1f} ms per frame\n")
-                f.write(f"Main loop cycle: {avg_main_loop_time*1000:.1f} ms per cycle\n")
-                f.write(f"Stream: {stream_fps:.1f} FPS\n")
-                
-            # Update counters for next calculation
-            self.last_detection_count = self.detection_frame_count
             self.last_stream_count = self.stream_frame_count
             self.last_count_time = current_time
-            
+            if seconds <= 0:
+                return
+
+            lines = self.report_lines(stats, slow, stream_frames, seconds)
+            stamp = datetime.now().strftime('%H:%M:%S')
+            print(f"\n--- Performance, last {seconds:.0f} s ({stamp}) ---")
+            for line in lines:
+                print(line)
+            with open(self.log_file, 'a') as f:
+                f.write(f"\n--- {datetime.now()} (last {seconds:.0f} s) ---\n")
+                f.write("\n".join(lines) + "\n")
+
         except Exception as e:
-            print(f"Error logging performance: {str(e)}") 
+            print(f"Error logging performance: {str(e)}")
+
+    def report_lines(self, stats: Dict, slow: int, stream_frames: int, seconds: float):
+        """The report as lines of text. ``stats`` is operation -> [count, total, longest]."""
+
+        def mean_ms(operation):
+            count, total, _ = stats.get(operation, (0, 0.0, 0.0))
+            return 1000.0 * total / count if count else 0.0
+
+        def worst_ms(operation):
+            return 1000.0 * stats.get(operation, (0, 0.0, 0.0))[2]
+
+        frames = stats.get('total_iteration', (0,))[0]
+        if not frames:
+            return ["No frames were processed."]
+        feed = f" (the source is {self.expected_fps:.1f})" if self.expected_fps > 0 else ""
+        lines = [f"Frames:    {frames / seconds:.1f} a second processed{feed}"]
+
+        work = mean_ms('total_iteration')
+        room = f"; {1000.0 / self.expected_fps:.1f} ms is available" if self.expected_fps > 0 else ""
+        lines.append(
+            f"Per frame: {work:.1f} ms of work on average, "
+            f"{worst_ms('total_iteration'):.1f} ms at worst{room}"
+        )
+        parts = [('detection', 'detection'), ('debug_view', 'drawing'), ('display', 'window')]
+        named = sum(mean_ms(operation) for operation, _ in parts)
+        shares = [f"{name} {mean_ms(operation):.1f}" for operation, name in parts]
+        shares.append(f"recording, restream and the rest {max(work - named, 0.0):.1f}")
+        lines.append("           " + ", ".join(shares))
+        if 'frame_read' in stats:
+            lines.append(
+                f"Reading:   {mean_ms('frame_read'):.1f} ms a frame on average, "
+                f"{worst_ms('frame_read'):.1f} ms at worst"
+            )
+        if self.expected_fps > 0:
+            lines.append(f"Late:      {slow} of {frames} frames took longer than was available")
+        if 'main_loop_cycle' in stats:
+            lines.append(
+                f"Longest wait between two frames: {worst_ms('main_loop_cycle'):.0f} ms"
+            )
+        if stream_frames:
+            lines.append(f"Restream:  {stream_frames / seconds:.1f} frames a second sent")
+        else:
+            lines.append("Restream:  off")
+        return lines

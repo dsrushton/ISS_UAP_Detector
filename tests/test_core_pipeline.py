@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import cv2
@@ -74,7 +75,7 @@ def test_detects_from_the_first_frame_in_cropped_coordinates():
 def test_rejected_candidates_reach_the_report():
     pipeline = CorePipeline(CONFIG, FakeRegionModel())
     frame = feed_frame(
-        (640, 300, 12, 150), (700, 400, 3, 150), (800, 500, 12, 210), (900, 600, 12, 20)
+        (640, 300, 12, 150), (700, 400, 2, 150), (800, 500, 12, 210), (900, 600, 12, 20)
     )
     report = run_eval(pipeline, Frames([frame] * 2))
 
@@ -87,14 +88,14 @@ def test_rejected_candidates_reach_the_report():
         ["min_dimension", "min_area"],
         ["max_brightness"],
     ]
-    assert record["rejected"][0]["metrics"]["width"] == 3
+    assert record["rejected"][0]["metrics"]["width"] == 2
     assert record["rejected"][1]["metrics"]["obj_brightness"] == 210.0
     assert record["faint"] == 1
 
 
 def test_candidates_mode_lists_frames_with_only_rejections():
     pipeline = CorePipeline(CONFIG, FakeRegionModel())
-    frames = Frames([feed_frame(), feed_frame((700, 400, 3, 150))])
+    frames = Frames([feed_frame(), feed_frame((700, 400, 2, 150))])
     assert run_eval(pipeline, frames)["frames"] == []
     listed = run_eval(pipeline, frames, frame_mode="candidates")["frames"]
     assert [f["index"] for f in listed] == [1]
@@ -252,3 +253,35 @@ def test_core_finds_what_v1_finds_plus_small_objects(tmp_path, monkeypatch):
     # V1 has no regions for its first five frames; the core pipeline starts at once.
     assert centres(v1_report, 0) == []
     assert same(centres(core_report, 0), [large, small])
+
+
+class CardAwareModel(FakeRegionModel):
+    """Space on a dark frame; no feed once the frame is the grey no-feed card."""
+
+    def detect(self, frame: np.ndarray) -> list[Region]:
+        self.calls += 1
+        height, width = frame.shape[:2]
+        label = "nofeed" if frame.mean() > 40 else "space"
+        return [Region(label, (0.0, 0.0, float(width), float(height)), 0.99)]
+
+
+def _feed_then_card():
+    feed = feed_frame((640, 300, 12, 150))
+    card = np.full((720, 1280, 3), 8, np.uint8)
+    card[:, 400:900] = 120  # the card: a big grey panel, with letters on dark beside it
+    card[300:312, 250:262] = 180
+    return Frames([feed] * 6 + [card] * 6)
+
+
+def _with_regions(**changes):
+    return dataclasses.replace(CONFIG, regions=dataclasses.replace(CONFIG.regions, **changes))
+
+
+def test_a_cut_can_refresh_the_regions_at_once_when_that_is_switched_on():
+    config = _with_regions(cut_difference=15.0)
+    model = CardAwareModel()
+    report = run_eval(CorePipeline(config, model), _feed_then_card(), frame_mode="all")
+    assert [f["state"] for f in report["frames"]] == ["ok"] * 6 + ["nofeed"] * 6
+    assert report["frames"][6]["notes"]["scene_cut"] > 15
+    assert "scene_cut" not in report["frames"][5]["notes"]
+    assert model.calls == 4  # frames 0 and 5 by the cycle, 6 by the cut, 11 by the cycle

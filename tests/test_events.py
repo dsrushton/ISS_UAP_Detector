@@ -123,3 +123,61 @@ def test_a_region_is_written_with_its_outline_only_when_it_has_one():
         Region("space", (0, 0, 10, 20), 0.9, ((0.0, 0.0), (10.0, 0.0), (0.0, 20.0)))
     )
     assert shaped["outline"] == [[0.0, 0.0], [10.0, 0.0], [0.0, 20.0]]
+
+
+def test_an_event_says_which_of_its_frames_came_from_a_test_clip(tmp_path):
+    log = EventLog(tmp_path, {"source": "feed"}, buffer_frames=5)
+    log.observe(frame(0), False, None)
+    log.set_test_clip("footage/synth/test_drift.mp4")
+    log.observe(frame(1, pending=[det(1)]), False, None)
+    log.observe(frame(2, detections=[det(1)]), True, "00001")
+    log.set_test_clip(None)  # back to the feed during the recording
+    log.observe(frame(3), True, "00001")
+    log.observe(frame(4), False, None)
+    event = json.loads(log.written[0].read_text())
+    assert event["test_clip"] == [
+        {"from_frame": 1, "clip": "footage/synth/test_drift.mp4"},
+        {"from_frame": 3, "clip": None},
+    ]
+
+
+def test_an_event_after_a_test_clip_has_ended_does_not_mention_it(tmp_path):
+    log = EventLog(tmp_path, {"source": "feed"}, buffer_frames=2)
+    log.set_test_clip("clip.mp4")
+    log.observe(frame(0), False, None)
+    log.set_test_clip(None)
+    for i in range(1, 6):
+        log.observe(frame(i), False, None)
+    log.observe(frame(6, detections=[det(1)]), True, "00002")
+    log.observe(frame(7), False, None)
+    assert "test_clip" not in json.loads(log.written[0].read_text())
+
+
+def test_an_event_lists_the_candidate_settings_changed_before_and_during_it(tmp_path):
+    log = EventLog(tmp_path, {"source": "feed"}, buffer_frames=5)
+    log.set_candidates({"border_margin": 6})
+    log.observe(frame(0), False, None)
+    log.set_candidates({"border_margin": 8, "min_contrast": 15})
+    log.observe(frame(1, detections=[det(1)]), True, "00001")
+    log.set_candidates({"dark_region_threshold": 20})
+    log.observe(frame(2), True, "00001")
+    log.observe(frame(3), False, None)
+    event = json.loads(log.written[0].read_text())
+    assert event["candidate_settings"] == [
+        {"from_frame": 1, "candidates": {"border_margin": 8, "min_contrast": 15}},
+        {"from_frame": 2, "candidates": {"dark_region_threshold": 20}},
+    ]
+
+
+def test_a_discarded_event_is_not_written(tmp_path):
+    log = EventLog(tmp_path, {"source": "feed"}, buffer_frames=5)
+    log.observe(frame(0, detections=[det(1)]), True, "00009")
+    log.discard("00009")
+    log.observe(frame(1), False, None)
+    log.close()
+    assert log.written == [] and list(tmp_path.iterdir()) == []
+
+    log.observe(frame(2, detections=[det(2)]), True, "00010")
+    log.observe(frame(3), False, None)  # written
+    log.discard("00010")
+    assert log.written == [] and list(tmp_path.iterdir()) == []

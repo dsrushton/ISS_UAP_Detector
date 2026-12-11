@@ -39,7 +39,31 @@ class EventLog:
         self._event: dict[str, Any] | None = None
         # Every set of thresholds of the run, with the frame it applied from.
         self._thresholds: list[dict[str, Any]] = []
+        # Each start and end of a test clip played in place of the source.
+        self._test_clips: list[dict[str, Any]] = []
+        # Each change of candidate settings made while running.
+        self._candidates: list[dict[str, Any]] = []
         self.written: list[Path] = []
+
+    def set_candidates(self, changes: dict[str, Any]) -> None:
+        """Candidate settings changed during the run, from the next frame observed
+        on. The header has the settings the run started with; an event lists the
+        changes in force during it under ``candidate_settings``.
+        """
+        record = {"from_frame": self._count, "candidates": dict(changes)}
+        self._candidates.append(record)
+        if self._event is not None:
+            self._event.setdefault("candidate_settings", []).append(record)
+
+    def set_test_clip(self, clip: str | None) -> None:
+        """From the next frame observed on, frames are those of the test clip
+        ``clip`` and not of the source; None when the source is back. An event
+        with any such frames says so under ``test_clip``.
+        """
+        record = {"from_frame": self._count, "clip": clip}
+        self._test_clips.append(record)
+        if self._event is not None:
+            self._event.setdefault("test_clip", []).append(record)
 
     def set_thresholds(self, table: dict[str, float]) -> None:
         """The region model's thresholds from the next frame observed on."""
@@ -73,6 +97,16 @@ class EventLog:
         while self._recent and self._recent[0][0] < count - self.buffer_frames:
             self._recent.popleft()
 
+    def discard(self, event_id: str) -> None:
+        """Forget the event of a capture that is being deleted: it is not written,
+        and its file is removed if it already was."""
+        if self._event is not None and self._event["event_id"] == event_id:
+            self._event = None
+        path = self.directory / f"{event_id}.json"
+        if path in self.written:
+            self.written.remove(path)
+        path.unlink(missing_ok=True)
+
     def close(self) -> None:
         """Write the event in progress, if any."""
         if self._event is not None:
@@ -97,6 +131,20 @@ class EventLog:
             "regions": [_regions_record(self._regions or [], count)],
             "frames": [record for _, record in self._recent],
         }
+        playing = [t for t in self._test_clips if t["from_frame"] <= first][-1:]
+        test_clips = [t for t in playing if t["clip"] is not None]
+        test_clips += [t for t in self._test_clips if t["from_frame"] > first]
+        if test_clips:
+            self._event["test_clip"] = test_clips
+        # Everything changed before the event as one record, then each later change.
+        before: dict[str, Any] = {}
+        for change in self._candidates:
+            if change["from_frame"] <= first:
+                before.update(change["candidates"])
+        settings = [{"from_frame": first, "candidates": before}] if before else []
+        settings += [c for c in self._candidates if c["from_frame"] > first]
+        if settings:
+            self._event["candidate_settings"] = settings
         self._recent.clear()
 
     def _finish(self) -> None:

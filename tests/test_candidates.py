@@ -48,16 +48,16 @@ def test_measurements_are_full_resolution_and_exact():
 
 
 def test_smallest_configured_object_is_accepted():
-    # 5x5 px is the configured minimum (min_dimension 5, min_area 25). V1 rejects it.
-    (candidate,) = _find(_frame((100, 80, 5, 5, 150))).candidates
+    # 3x3 px is the configured minimum (min_dimension 3, min_area 9). V1 rejects it.
+    (candidate,) = _find(_frame((100, 80, 3, 3, 150))).candidates
     assert candidate.accepted
-    assert candidate.metrics["area"] == 25
+    assert candidate.metrics["area"] == 9
 
 
 def test_too_small_object_is_recorded_with_its_gates():
-    (candidate,) = _find(_frame((100, 80, 4, 4, 150))).candidates
+    (candidate,) = _find(_frame((100, 80, 2, 2, 150))).candidates
     assert candidate.failed == ("min_dimension", "min_area")
-    assert candidate.metrics["width"] == 4
+    assert candidate.metrics["width"] == 2
     assert candidate.metrics["obj_brightness"] == 150.0
 
 
@@ -151,7 +151,7 @@ MEASURE_FAINT = dataclasses.replace(CandidateConfig(), measure_faint=True)
 
 
 def test_every_failed_gate_is_listed():
-    (candidate,) = _find(_frame((1, 90, 3, 3, 20)), MEASURE_FAINT).candidates
+    (candidate,) = _find(_frame((1, 90, 2, 2, 20)), MEASURE_FAINT).candidates
     assert candidate.failed == ("min_dimension", "min_area", "contrast", "border")
 
 

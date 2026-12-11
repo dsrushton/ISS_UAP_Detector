@@ -204,7 +204,7 @@ def build_parser() -> argparse.ArgumentParser:
         "pilot",
         help="work a running 'uapd app --pilot' as a person would: look, click, slide",
         description="Actions: see, state, picture, look, wait, raise, point, click, drag, "
-        "slide, select, choose, type, key. A target is the name 'see' lists, kind:name or "
+        "slide, select, choose, type, key, dismiss. A target is the name 'see' lists, kind:name or "
         "part of a name.",
     )
     pi.add_argument("action")
@@ -218,8 +218,47 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument("--all", action="store_true", help="see: list the fixed hint texts too")
     pi.add_argument("--out", help="picture, look: the file to write")
     pi.add_argument("--window", help="look: part of the title of another window to capture")
+    pi.add_argument("--job", action="store_true", help="wait: also for the page's job to end")
     pi.add_argument("--no-wait", action="store_true", help="do not wait for the page to finish")
     pi.add_argument("--timeout", type=float, default=180.0, help="seconds to wait for the page")
+
+    sy = sub.add_parser(
+        "synth",
+        help="plant synthetic objects into footage, and score a report against them",
+        description="clip: a video with objects planted and <out>.truth.json beside it, to "
+        "run 'uapd eval --frames all' on. frames: a copy of a folder of labelled "
+        "frames with objects planted in its space, labels unchanged, left as a draft. "
+        "score: how many planted objects an eval report found.",
+    )
+    sy.add_argument("what", choices=("clip", "frames", "score"))
+    sy.add_argument("source", help="clip: a video; frames: a label folder; score: an eval report")
+    sy.add_argument("truth", nargs="?", help="score: the truth file of the planted clip")
+    sy.add_argument(
+        "--out", help="clip: the video to write; frames: the folder; score: a JSON file"
+    )
+    sy.add_argument("--objects", type=int, help="how many to plant (clip 12, frames 6)")
+    sy.add_argument(
+        "--objects-file",
+        help="clip: plant exactly the objects of this JSON file, in place of random ones",
+    )
+    sy.add_argument("--seed", type=int, default=1, help="makes the same objects again")
+    sy.add_argument("--max-frames", type=int, help="clip: use only this many frames")
+    sy.add_argument("--start-frame", type=int, default=0, help="clip: start this far in")
+
+    tu = sub.add_parser(
+        "tune",
+        help="try brightness settings against planted clips; writes a challenger profile",
+        description="Runs the core pipeline over clips made by 'uapd synth clip' once per "
+        "setting of the brightness gates and keeps a setting only when it finds more planted "
+        "objects without making more tracks of other things.",
+    )
+    tu.add_argument("clips", nargs="+", help="planted clips (their .truth.json beside them)")
+    tu.add_argument("--weights", default="best_map_model.pth")
+    tu.add_argument("--second-weights")
+    tu.add_argument("--profile", help="TOML profile to start from")
+    tu.add_argument("--allow-other", type=int, default=0, help="extra tracks of other things")
+    tu.add_argument("--out", help="write the full result (JSON) here")
+    tu.add_argument("--write-profile", help="write the chosen settings as a TOML profile here")
 
     cfg = sub.add_parser("config", help="print the effective V2 configuration as JSON")
     cfg.add_argument("--profile", help="TOML profile to apply over the defaults")
@@ -250,11 +289,85 @@ def main(argv: Sequence[str] | None = None) -> int:
             from uapd.app import main as app_main
 
             return app_main(pilot=args.pilot)
+        if args.command == "tune":
+            return _cmd_tune(args)
+        if args.command == "synth":
+            return _cmd_synth(args)
         if args.command == "pilot":
             return _cmd_pilot(args)
     except (PipelineError, SourceError, ConfigError, ValueError, RuntimeError) as exc:
         print(f"uapd: error: {exc}", file=sys.stderr)
         return 2
+    return 0
+
+
+def _cmd_tune(args: argparse.Namespace) -> int:
+    from uapd.eval.tune import profile_text, tune
+    from uapd.pipelines.core import build_core_pipeline
+
+    config = Config.load(args.profile) if args.profile else Config()
+    model = build_core_pipeline(
+        weights=args.weights, config=config, second_weights=args.second_weights
+    ).region_model
+    result = tune(args.clips, model, config, allow_other=args.allow_other)
+    best, start = result["best"], result["start"]
+    print(
+        f"Start: {start['objects_found']} of {start['objects']} objects, "
+        f"{start['other_tracks']} other tracks. Best: {best['objects_found']} of "
+        f"{best['objects']}, {best['other_tracks']} other tracks, with {best['settings']}"
+    )
+    if args.out:
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        with open(args.out, "w", encoding="utf-8") as fh:
+            json.dump(result, fh, indent=1, default=str)
+    if args.write_profile:
+        Path(args.write_profile).write_text(profile_text(result), encoding="utf-8")
+        print(f"Profile: {args.write_profile}")
+    return 0
+
+
+def _cmd_synth(args: argparse.Namespace) -> int:
+    from uapd import synth
+
+    if args.what == "score":
+        if not args.truth:
+            raise ValueError("score needs the report and the truth file")
+        with open(args.source, encoding="utf-8") as fh:
+            report = json.load(fh)
+        with open(args.truth, encoding="utf-8") as fh:
+            truth = json.load(fh)
+        result = synth.score(report, truth)
+        if args.out:
+            Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+            with open(args.out, "w", encoding="utf-8") as fh:
+                json.dump(result, fh, indent=1)
+        shown = {k: v for k, v in result.items() if k != "per_object"}
+        print(json.dumps(shown, indent=1))
+        return 0
+    if not args.out:
+        raise ValueError("--out is needed: where to write the planted " + args.what)
+    if args.what == "clip":
+        done = synth.plant_clip(
+            args.source,
+            args.out,
+            count=args.objects or 12,
+            seed=args.seed,
+            max_frames=args.max_frames,
+            first_frame=args.start_frame,
+            crop=(Config().frame.crop_left, Config().frame.crop_right),
+            objects=synth.objects_from_file(args.objects_file) if args.objects_file else None,
+        )
+        print(
+            f"Planted {done['objects']} objects in {done['frames']} frames: {done['clip']}\n"
+            f"Truth: {done['truth']}"
+        )
+    else:
+        done = synth.plant_folder(args.source, args.out, count=args.objects or 6, seed=args.seed)
+        print(
+            f"Planted {done['objects']} objects in {done['frames']} labelled frames: "
+            f"{done['folder']}\nThe folder is a draft: look through it in Relabel and mark it ok "
+            "before training on it."
+        )
     return 0
 
 
@@ -268,7 +381,9 @@ def _cmd_pilot(args: argparse.Namespace) -> int:
     for name in ("image", "at"):
         if getattr(args, name):
             request[name] = [float(part) for part in getattr(args, name).split(",")]
-    request.update(button=args.button, shift=args.shift, enter=args.enter, all=args.all)
+    request.update(
+        button=args.button, shift=args.shift, enter=args.enter, all=args.all, job=args.job
+    )
     answer = send(request, timeout=args.timeout + 60)
     print(json.dumps(answer, indent=1))
     return 0 if answer.get("ok") else 1

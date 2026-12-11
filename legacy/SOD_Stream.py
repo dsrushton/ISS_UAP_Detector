@@ -361,7 +361,12 @@ class StreamManager:
                 # Initialize counters and timing variables
                 frames_sent = 0
                 last_report_time = time.time()
-                black_frame_count = 0
+                # Times in a row the queue was empty for WAIT seconds and the last
+                # frame was sent again. A few of these are not worth a line; a
+                # stall of QUIET_SECONDS or more is.
+                repeats = 0
+                WAIT = 0.05
+                QUIET_SECONDS = 1.0
                 
                 try:
                     while self.is_streaming:
@@ -371,7 +376,7 @@ class StreamManager:
                         # Try to get a frame, wait a bit longer if queue is empty to avoid black frames
                         try:
                             # Use a longer timeout (50ms instead of 10ms) to give more time for frames to arrive
-                            queue_item = self.frames_queue.get(timeout=0.05)
+                            queue_item = self.frames_queue.get(timeout=WAIT)
                             
                             # Process the queue item based on its type
                             if isinstance(queue_item, tuple) and len(queue_item) == 3:
@@ -392,10 +397,9 @@ class StreamManager:
                                 # Legacy format: direct frame
                                 frame = queue_item
                             
-                            # Reset black frame counter when we get a real frame
-                            if black_frame_count > 0:
-                                print(f"Recovered after {black_frame_count} black frames")
-                                black_frame_count = 0
+                            if repeats * WAIT >= QUIET_SECONDS:
+                                print(f"Restream: no new frame for {repeats * WAIT:.1f} s; the last one was repeated")
+                            repeats = 0
                                 
                             # Store this frame for potential reuse
                             self.last_good_frame = frame.copy()
@@ -404,24 +408,16 @@ class StreamManager:
                             # Always reuse the last good frame instead of using black frames
                             if hasattr(self, 'last_good_frame') and self.last_good_frame is not None:
                                 frame = self.last_good_frame
-                                if black_frame_count == 0:
-                                    # First time we're reusing a frame
-                                    black_frame_count += 1
-                                    print("Reusing previous frame due to empty queue")
-                                elif black_frame_count % 60 == 0:
-                                    # Log every 60 frames to avoid spam
-                                    print(f"Still reusing previous frame ({black_frame_count} times)")
-                                else:
-                                    black_frame_count += 1
+                                repeats += 1
+                                if repeats % 100 == 0:  # every 5 seconds of a stall
+                                    print(f"Restream: still no new frame after {repeats * WAIT:.0f} s")
                             else:
                                 # Only use black frame if we have no previous frame at all
                                 # This should only happen on the very first frame
                                 if self.black_frame is None:
                                     self.black_frame = np.zeros((self.frame_height, self.frame_width, 3), dtype=np.uint8)
                                 frame = self.black_frame
-                                print("Using temporary black frame until first real frame arrives")
                                 # Don't continue - we want to send this frame so FFmpeg starts properly
-                                black_frame_count += 1
                             
                         # Write frame to FFmpeg process
                         if self.ffmpeg_process and self.ffmpeg_process.poll() is None:

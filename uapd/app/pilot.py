@@ -20,10 +20,13 @@ How an action is carried out:
 Looking is ``see`` (the widgets on show and their values), ``state`` (what the
 page says about itself, for example the labels of the frame shown), ``picture``
 (the image a page shows, at its own resolution) and ``look`` (a screenshot of a
-window as it is on the screen; needs grim).
+window as it is on the screen; needs grim). ``wait --job`` waits for the page's
+running command (a data check, a training run), and ``dismiss`` answers a
+dialog.
 
-Marking a label folder ok stays with the person: the pilot refuses that button
-and its key. It works from widgets, so it needs nothing from the pages beyond an
+Marking a label folder ok and switching the detector to a new model stay with
+the person: the pilot refuses those buttons, the key and that dialog's OK. It
+works from widgets, so it needs nothing from the pages beyond an
 optional ``pilot_name`` on a widget and an optional ``pilot_state()`` method.
 """
 
@@ -460,6 +463,8 @@ class Pilot:
         if request.get("wait", True) and action not in ("see", "state", "picture", "look"):
             yield from self._settle(float(request.get("timeout", 180.0)))
             result = {**(result or {}), **self._page_note()}
+            if self._dialog_paths():
+                result["dialogs"] = self._dialogs()
         return result
 
     # --- helpers --------------------------------------------------------------------------
@@ -482,6 +487,9 @@ class Pilot:
 
     def _busy(self) -> bool:
         return any(getattr(w, "busy", False) is True for w in self._viewable())
+
+    def _job_running(self) -> bool:
+        return any(getattr(w, "job", None) is not None for w in self._viewable())
 
     def _settle(self, timeout: float) -> Steps:
         yield 150
@@ -511,9 +519,43 @@ class Pilot:
                 return {**note, "folder": folder} if folder else note
         return {}
 
-    def _dialogs(self) -> list[str]:
+    def _dialog_paths(self) -> list[str]:
         paths = self.root.tk.splitlist(self.root.tk.call("winfo", "children", "."))
         return [str(p) for p in paths if str(p).startswith(".__tk")]
+
+    def _dialog_parts(self, path: str) -> tuple[list[str], dict[str, str]]:
+        """The texts of a dialog Tk made itself, and its buttons by their text."""
+        call = self.root.tk.call
+        texts: list[str] = []
+        buttons: dict[str, str] = {}
+
+        def walk(at: str) -> None:
+            for child in self.root.tk.splitlist(call("winfo", "children", at)):
+                child = str(child)
+                cls = str(call("winfo", "class", child))
+                try:
+                    text = str(call(child, "cget", "-text"))
+                except tk.TclError:
+                    text = ""
+                if cls in ("TButton", "Button") and text:
+                    buttons[text] = child
+                elif cls in ("TLabel", "Label", "Message") and text:
+                    texts.append(text)
+                walk(child)
+
+        walk(path)
+        return texts, buttons
+
+    def _dialogs(self) -> list[dict[str, Any]]:
+        """Dialogs in front of the window: a question or an error waiting for an answer."""
+        found = []
+        for path in self._dialog_paths():
+            try:
+                texts, buttons = self._dialog_parts(path)
+            except tk.TclError:
+                continue
+            found.append({"text": " ".join(texts), "buttons": list(buttons)})
+        return found
 
     def _item(self, request: dict[str, Any]) -> Item:
         target = request.get("target")
@@ -582,7 +624,10 @@ class Pilot:
         widget.event_generate("<Motion>", x=x, y=y)
         widget.event_generate(f"<ButtonPress-{button}>", x=x, y=y)
         yield 90
-        widget.event_generate(f"<ButtonRelease-{button}>", x=x, y=y)
+        # From a timer of its own: a release that opens a dialog does not come back
+        # until the dialog is closed, and this action must be able to finish.
+        widget.after(1, lambda: widget.event_generate(f"<ButtonRelease-{button}>", x=x, y=y))
+        yield 60
         return None
 
     # --- actions: looking -----------------------------------------------------------------
@@ -593,6 +638,7 @@ class Pilot:
         return {
             "window": [self.root.winfo_width(), self.root.winfo_height()],
             "busy": self._busy(),
+            "job_running": self._job_running(),
             "dialogs": self._dialogs(),
             "widgets": [describe(item, self.root) for item in listed],
             "state": self._page_state(),
@@ -639,8 +685,43 @@ class Pilot:
         return {"out": str(out), "title": client.get("title"), "size": client.get("size")}
 
     def do_wait(self, request: dict[str, Any]) -> Steps:
-        yield from self._settle(float(request.get("timeout", 180.0)))
-        return {"busy": False}
+        """Wait for the page to finish an edit; with ``job``, for the page's running
+        command (a data check, a training run) to end as well."""
+        timeout = float(request.get("timeout", 180.0))
+        yield from self._settle(timeout)
+        waited = 0.0
+        while request.get("job") and self._job_running():
+            if waited >= timeout:
+                raise PilotError(f"the job was still running after {timeout:.0f} s")
+            yield 200
+            waited += 0.2
+        yield 200 if request.get("job") else 0  # the page's last poll shows the result
+        return {"busy": False, "job_running": self._job_running()}
+
+    def do_dismiss(self, request: dict[str, Any]) -> Steps:
+        """Answer the dialog in front: click the button named, or its only or OK button."""
+        paths = self._dialog_paths()
+        if not paths:
+            raise PilotError("no dialog is open")
+        texts, buttons = self._dialog_parts(paths[0])
+        wanted = str(request.get("target") or request.get("value") or "").lower()
+        if wanted in ("ok", "yes") and "use this model" in " ".join(texts).lower():
+            raise PilotError("switching the detector to a new model is the person's decision")
+        names = [n for n in buttons if n.lower() == wanted] if wanted else []
+        if not names and not wanted:
+            names = [n for n in buttons if n.lower() == "ok"] or list(buttons)[:1]
+        if not names:
+            raise PilotError(f"the dialog's buttons are: {', '.join(buttons) or 'none'}")
+        path, call = buttons[names[0]], self.root.tk.call
+        x, y = int(call("winfo", "width", path)) // 2, int(call("winfo", "height", path)) // 2
+        rootx, rooty = int(call("winfo", "rootx", path)), int(call("winfo", "rooty", path))
+        yield from self._glide(rootx + x, rooty + y)
+        for event in ("<Enter>", "<ButtonPress-1>"):
+            call("event", "generate", path, event, "-x", x, "-y", y)
+        yield 90
+        call("event", "generate", path, "<ButtonRelease-1>", "-x", x, "-y", y)
+        yield 150
+        return {"dismissed": names[0], "said": " ".join(texts)}
 
     def do_raise(self, _request: dict[str, Any]) -> Steps:
         raised = self.screen.raise_window()
