@@ -218,9 +218,9 @@ def test_a_held_test_frame_runs_the_region_model_only_when_asked(detector):
 def test_the_panel_sends_only_what_changed():
     from uapd.runtime.panel import NUMBERS, SWITCHES, changed
 
-    applied = {"min_contrast": 23, "border_margin": 3, "filter_lf": True}
-    assert changed({"min_contrast": 23, "border_margin": 6, "filter_lf": False}, applied) == {
-        "border_margin": 6,
+    applied = {"min_contrast": 23, "top_margin": 3, "filter_lf": True}
+    assert changed({"min_contrast": 23, "top_margin": 6, "filter_lf": False}, applied) == {
+        "top_margin": 6,
         "filter_lf": False,
     }
     names = {f.name for f in dataclasses.fields(CONFIG.candidates)}

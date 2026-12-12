@@ -155,16 +155,16 @@ def test_an_event_after_a_test_clip_has_ended_does_not_mention_it(tmp_path):
 
 def test_an_event_lists_the_candidate_settings_changed_before_and_during_it(tmp_path):
     log = EventLog(tmp_path, {"source": "feed"}, buffer_frames=5)
-    log.set_candidates({"border_margin": 6})
+    log.set_candidates({"top_margin": 6})
     log.observe(frame(0), False, None)
-    log.set_candidates({"border_margin": 8, "min_contrast": 15})
+    log.set_candidates({"top_margin": 8, "min_contrast": 15})
     log.observe(frame(1, detections=[det(1)]), True, "00001")
     log.set_candidates({"dark_region_threshold": 20})
     log.observe(frame(2), True, "00001")
     log.observe(frame(3), False, None)
     event = json.loads(log.written[0].read_text())
     assert event["candidate_settings"] == [
-        {"from_frame": 1, "candidates": {"border_margin": 8, "min_contrast": 15}},
+        {"from_frame": 1, "candidates": {"top_margin": 8, "min_contrast": 15}},
         {"from_frame": 2, "candidates": {"dark_region_threshold": 20}},
     ]
 

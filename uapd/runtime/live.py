@@ -15,6 +15,7 @@ Run from the repository root; the legacy modules use paths relative to it.
 
 from __future__ import annotations
 
+import functools
 import queue
 import sys
 import time
@@ -265,8 +266,7 @@ def draw_with_outlines(draw_boxes, frame: np.ndarray, detections: Any, colours: 
         # Mixed for the whole picture and copied in where the shapes are: several
         # times quicker than mixing only the pixels inside, which this runs on
         # every frame.
-        tint = np.empty_like(picture)
-        tint[:] = colours.get(label, (255, 255, 255))
+        tint = _tint(picture.shape, tuple(colours.get(label, (255, 255, 255))))
         mixed = cv2.addWeighted(picture, 1 - SHADE_STRENGTH, tint, SHADE_STRENGTH, 0)
         cv2.copyTo(mixed, inside, picture)
     labelled: set[str] = set()
@@ -287,6 +287,16 @@ def draw_with_outlines(draw_boxes, frame: np.ndarray, detections: Any, colours: 
                 1,
             )
     return picture
+
+
+@functools.lru_cache(maxsize=8)
+def _tint(shape: tuple[int, ...], colour: tuple[int, ...]) -> np.ndarray:
+    """A picture of one colour, kept between frames: filling one in takes about
+    5 ms at the feed's size. Only ever read."""
+    tint = np.empty(shape, np.uint8)
+    tint[:] = colour
+    tint.flags.writeable = False
+    return tint
 
 
 def _outline(box: tuple[int, int, int, int]) -> np.ndarray:

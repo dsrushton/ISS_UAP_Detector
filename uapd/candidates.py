@@ -8,8 +8,9 @@ Ported from V1's ``detect_anomalies`` / ``analyze_object`` with these difference
   which is 16 for a 5x5 px object, and required 10 contour points.
 * The background is a real ring around the object. V1 built its ring with the
   morphology kernel (size 1), which is empty, so its background was always 0.
-* The border distance is measured to the actual edge of the space mask, not to
-  the bounding rectangle of the space region.
+* The edge gate is the distance from the top edge of the frame (``top_margin``),
+  where the camera leaves artifacts. V1 measured the distance to the border of the
+  space region and rejected on that; it is no longer measured.
 * Nothing is dropped silently. Every measured candidate is returned with its full
   measurement vector and every gate it failed; an empty ``failed`` means it was
   accepted. Candidates too faint to pass the contrast gate whatever their
@@ -43,7 +44,7 @@ GATE_MIN_BRIGHTNESS = "min_brightness"
 GATE_MAX_BRIGHTNESS = "max_brightness"
 GATE_BG_BRIGHTNESS = "bg_brightness"
 GATE_CONTRAST = "contrast"
-GATE_BORDER = "border"
+GATE_TOP_EDGE = "top_edge"
 GATE_AVOID_BOX = "avoid_box"
 
 
@@ -56,9 +57,6 @@ class SearchArea:
     """Where to look. Rebuilt only when the space regions change."""
 
     mask: np.ndarray  # uint8, 255 inside space
-    # For each space pixel: how many space pixels lie between it and the edge of
-    # the space mask (the frame edge counts as an edge).
-    border_distance: np.ndarray
     bounds: tuple[int, int, int, int]  # x, y, w, h of the mask's bounding box
 
 
@@ -108,11 +106,7 @@ def build_search_area(
     for points in not_space:
         cv2.fillPoly(mask, [np.array(points, np.int32)], 0)
 
-    # Pad with non-space so the frame edge counts as a border.
-    padded = cv2.copyMakeBorder(mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
-    distance = cv2.distanceTransform(padded, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
-    border_distance = np.maximum(distance[1:-1, 1:-1] - 1.0, 0.0)
-    return SearchArea(mask=mask, border_distance=border_distance, bounds=cv2.boundingRect(mask))
+    return SearchArea(mask=mask, bounds=cv2.boundingRect(mask))
 
 
 def find_candidates(
@@ -160,9 +154,8 @@ def find_candidates(
     if len(contours) > config.max_candidates:
         contours = sorted(contours, key=_bbox_area, reverse=True)[: config.max_candidates]
 
-    border = area.border_distance[ry : ry + rh, rx : rx + rw]
     candidates = [
-        _measure(contour, value, border, (rx, ry), config, region_boxes, avoid_boxes)
+        _measure(contour, value, (rx, ry), config, region_boxes, avoid_boxes)
         for contour in contours
     ]
     # Stable order, independent of how OpenCV walked the mask.
@@ -208,7 +201,6 @@ def _bbox_area(contour: np.ndarray) -> int:
 def _measure(
     contour: np.ndarray,
     value: np.ndarray,
-    border: np.ndarray,
     offset: tuple[int, int],
     config: CandidateConfig,
     region_boxes: Mapping[str, Sequence[Box]],
@@ -236,7 +228,6 @@ def _measure(
     else:
         bg_brightness = None
         contrast = None
-    border_distance = float(border[y : y + h, x : x + w].min())
 
     gx, gy = x + offset[0], y + offset[1]
     box_xyxy = (gx, gy, gx + w, gy + h)
@@ -252,7 +243,7 @@ def _measure(
         "peak_brightness": peak_brightness,
         "bg_brightness": bg_brightness,
         "contrast": contrast,
-        "border_distance": border_distance,
+        "top_distance": gy,  # rows between the top edge of the frame and the object
     }
 
     failed: list[str] = []
@@ -272,8 +263,8 @@ def _measure(
         failed.append(GATE_BG_BRIGHTNESS)
     if contrast is not None and contrast < config.min_contrast:
         failed.append(GATE_CONTRAST)
-    if border_distance < config.border_margin:
-        failed.append(GATE_BORDER)
+    if gy < config.top_margin:
+        failed.append(GATE_TOP_EDGE)
 
     filtered = {"lf": config.filter_lf, "iss": config.filter_iss, "panel": config.filter_panel}
     for label in CONTEXT_LABELS:

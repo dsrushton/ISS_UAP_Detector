@@ -97,7 +97,7 @@ V1's `SOD_*.py` files stay untouched on `dev`. On `v2.0` they live in `legacy/`,
 
 **Sidecar (one JSON per event, next to its clip):**
 - event id, start/end time, source, frame range
-- per-frame track: box, centroid, measurement vector (width, height, contour area, aspect ratio, object brightness, background brightness, contrast, distance to space-mask border, distance to nearest `lf`/`panel`/`iss` region)
+- per-frame track: box, centroid, measurement vector (width, height, contour area, aspect ratio, object brightness, background brightness, contrast, distance from the top edge of the frame, distance to nearest `lf`/`panel`/`iss` region)
 - track features: duration, velocity, direction consistency, brightness profile, size change
 - region context: classes, boxes/masks, scores at event start
 - versions: region model, classifier, config profile, code commit

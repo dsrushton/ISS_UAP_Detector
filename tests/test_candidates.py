@@ -40,7 +40,7 @@ def test_measurements_are_full_resolution_and_exact():
         "peak_brightness": 150,
         "bg_brightness": 0.0,
         "contrast": 150.0,
-        "border_distance": 80.0,
+        "top_distance": 80,
         "distance_lf": None,
         "distance_iss": None,
         "distance_panel": None,
@@ -95,21 +95,25 @@ def test_aspect_ratio_gate():
     assert candidate.failed == ("aspect_ratio",)
 
 
-def test_border_distance_is_measured_to_the_space_edge():
+def test_nearness_to_the_edge_of_space_rejects_nothing():
     space = [(50.0, 50.0, 250.0, 150.0)]
     near = _find(_frame((52, 90, 10, 10, 150)), space=space).candidates[0]
-    assert near.metrics["border_distance"] == 2.0
-    assert near.failed == ("border",)
-
-    clear = _find(_frame((53, 90, 10, 10, 150)), space=space).candidates[0]
-    assert clear.metrics["border_distance"] == 3.0
-    assert clear.accepted
+    assert near.accepted and "border_distance" not in near.metrics
+    # Nor nearness to the left edge of the frame.
+    assert _find(_frame((1, 90, 10, 10, 150))).candidates[0].accepted
 
 
-def test_frame_edge_counts_as_a_border():
-    (candidate,) = _find(_frame((1, 90, 10, 10, 150))).candidates
-    assert candidate.metrics["border_distance"] == 1.0
-    assert "border" in candidate.failed
+def test_only_the_top_edge_of_the_frame_rejects():
+    top = _find(_frame((100, 9, 10, 10, 150))).candidates[0]
+    assert top.metrics["top_distance"] == 9
+    assert top.failed == ("top_edge",)
+
+    below = _find(_frame((100, 10, 10, 10, 150))).candidates[0]
+    assert below.metrics["top_distance"] == 10
+    assert below.accepted
+
+    off = dataclasses.replace(CandidateConfig(), top_margin=0)
+    assert _find(_frame((100, 1, 10, 10, 150)), off).candidates[0].accepted
 
 
 def test_objects_outside_space_are_not_candidates():
@@ -151,8 +155,8 @@ MEASURE_FAINT = dataclasses.replace(CandidateConfig(), measure_faint=True)
 
 
 def test_every_failed_gate_is_listed():
-    (candidate,) = _find(_frame((1, 90, 2, 2, 20)), MEASURE_FAINT).candidates
-    assert candidate.failed == ("min_dimension", "min_area", "contrast", "border")
+    (candidate,) = _find(_frame((90, 1, 2, 2, 20)), MEASURE_FAINT).candidates
+    assert candidate.failed == ("min_dimension", "min_area", "contrast", "top_edge")
 
 
 def test_faint_candidates_are_counted_not_measured():

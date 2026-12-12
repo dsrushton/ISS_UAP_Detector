@@ -60,7 +60,7 @@ NUMBERS = (
     ("max_object_brightness", "Object brightness, most", 0, 255),
     ("max_bg_brightness", "Brightness just around the object, most", 0, 255),
     ("dark_region_threshold", "Dark sky detection maximum", 0, 255),
-    ("border_margin", "Distance from station, Earth and picture edge, least (px)", 0, 200),
+    ("top_margin", "Distance from the top edge of the picture, least (px)", 0, 200),
     ("morph_kernel_size", "Clean-up brush (px)", 1, 15),
 )
 # And as tick boxes. The panel and station filters (filter_panel, filter_iss) are

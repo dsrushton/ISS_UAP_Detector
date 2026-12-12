@@ -18,7 +18,7 @@ Three rules from the plan that govern every change:
   - `sources/` — frame sources (video file, frame folder)
   - `regions/` — region models; `rcnn.py` runs the V1 Faster R-CNN weights; `schedule.py` runs them in step (eval) or in a background thread (live)
   - `framestate.py` — whether a frame is searched (dark, no feed, no space)
-  - `candidates.py` — full-resolution candidate generator; returns rejects with their gates
+  - `candidates.py` — full-resolution candidate generator; returns rejects with their gates. Its one edge gate is the distance from the top edge of the frame (`candidates.top_margin`), where the camera leaves artifacts; nearness to the station, the Earth and the other edges rejects nothing and is not measured
   - `tracking.py` — links detections into tracks; a track must persist for `tracking.confirm_frames` frames before it counts
   - `pipelines/` — runnable pipelines; `core.py` is V2, `legacy_v1.py` wraps the V1 detector
   - `events.py` — the data file written beside each recording

@@ -264,7 +264,9 @@ class DisplayManager:
         self._ensure_debug_buffers(frame.shape)
         
         # Copy raw frame content for space regions
-        np.copyto(self.debug_buffer, frame, where=space_mask[:, :, None] > 0)
+        # (cv2.copyTo with the mask: the same pixels as np.copyto(where=...), which
+        # took about 10 ms a frame at this size against a fraction of one.)
+        cv2.copyTo(frame, space_mask, self.debug_buffer)
         
         #space_start = time.time()
         # Step 2: Draw the space region outline (blue)

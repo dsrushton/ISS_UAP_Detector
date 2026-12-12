@@ -92,7 +92,10 @@ class CandidateConfig:
     morph_kernel_size: int = 1
     # Width of the ring around an object that is measured as its background.
     background_ring: int = 2
-    border_margin: int = 3
+    # An object whose box starts fewer than this many pixels below the top edge of
+    # the cropped frame is rejected: the camera leaves artifacts along that edge.
+    # Nearness to the station, the Earth and the other edges rejects nothing.
+    top_margin: int = 10
     # Safety limit on candidates measured per frame (largest first). Hitting it is recorded.
     max_candidates: int = 200
     # Candidates whose brightest pixel is below min_contrast cannot pass the contrast
