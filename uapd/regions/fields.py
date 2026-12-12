@@ -72,3 +72,33 @@ def _drop_large(holes: np.ndarray, largest: float) -> np.ndarray:
     keep = np.zeros(count, bool)
     keep[1:] = stats[1:, cv2.CC_STAT_AREA] <= largest
     return np.where(keep[marked], 255, 0).astype(np.uint8)
+
+
+def fill_space_holes(
+    masks: Sequence[np.ndarray], labels: Sequence[str], space_hole_max: float
+) -> list[np.ndarray]:
+    """For masks that share the frame between them (a per-pixel model): give
+    space the islands that lie inside it.
+
+    Such a model puts every pixel in one class, so a small bright thing in open
+    space may come back as a speck of station or Earth, or of nothing, and would
+    then be outside the search area. Every island wholly surrounded by space and
+    no larger than ``space_hole_max`` (share of the frame) becomes space and is
+    taken out of the other masks. A larger one is left: it may be a real part of
+    the station.
+    """
+    import cv2
+
+    masks = [np.asarray(m, bool) for m in masks]
+    if "space" not in labels:
+        return masks
+    at = list(labels).index("space")
+    own = masks[at].astype(np.uint8) * 255
+    outer, _ = cv2.findContours(own, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    whole = np.zeros_like(own)
+    cv2.drawContours(whole, outer, -1, 255, -1)
+    holes = cv2.bitwise_and(whole, cv2.bitwise_not(own))
+    if not holes.any():
+        return masks
+    filled = _drop_large(holes, space_hole_max * own.size) > 0
+    return [m | filled if i == at else m & ~filled for i, m in enumerate(masks)]

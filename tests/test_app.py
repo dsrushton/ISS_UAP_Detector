@@ -29,6 +29,8 @@ def test_detect_command():
     assert command[4:] == ["clip.mp4", "--weights", "m/best.pth", "--profile", "p.toml"]
     both = detect_command(Settings(weights="seg/best.pt", second_weights="best_map_model.pth"))
     assert both[4:] == ["--weights", "seg/best.pt", "--second-weights", "best_map_model.pth"]
+    assert detect_command(Settings(restream=True))[-1] == "--restream"
+    assert "--restream" not in detect_command(Settings())
 
 
 def test_train_command(tmp_path):

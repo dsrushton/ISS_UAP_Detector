@@ -20,13 +20,16 @@ MANIFEST_SCHEMA_VERSION = 1
 KIND_RCNN = "faster-rcnn-resnet50-fpn"
 KIND_YOLO_SEG = "yolo-seg"
 KIND_YOLO_BOXES = "yolo-boxes"
+KIND_PIXEL_SEG = "pixel-seg"
 
 # How a cropped BGR frame becomes the model's input.
 # "rgb": channels reversed to RGB, values 0-1. The torchvision model normalises
 #   inside itself. This is what training uses.
 # "rgb-normalized": RGB, ImageNet-normalised before the model, which then
 #   normalises again. This is what best_map_model.pth was trained on (the January
-#   2025 script normalised in its augmentation step as well).
+#   2025 script normalised in its augmentation step as well). The per-pixel
+#   model (pixel-seg) takes this too; its network does not normalise, so its
+#   frames are normalised once.
 # "legacy-v1": what the V1 app feeds best_map_model.pth: the same double
 #   normalisation, but with the channels left in BGR.
 INPUT_RGB = "rgb"

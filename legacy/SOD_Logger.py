@@ -38,6 +38,9 @@ class StatusLogger:
         self._slow_frames = 0  # frames whose work took longer than one frame lasts
         self._stats_lock = threading.Lock()
         self.expected_fps = 0.0
+        # Set by the detector: called with the seconds a report covers, returns
+        # its own lines for it (frames evaluated, each model's time).
+        self.extra_lines = None
         
         # Ensure logs directory exists
         os.makedirs("./logs", exist_ok=True)
@@ -155,6 +158,8 @@ class StatusLogger:
                 return
 
             lines = self.report_lines(stats, slow, stream_frames, seconds)
+            if self.extra_lines is not None:
+                lines += self.extra_lines(seconds)
             stamp = datetime.now().strftime('%H:%M:%S')
             print(f"\n--- Performance, last {seconds:.0f} s ({stamp}) ---")
             for line in lines:

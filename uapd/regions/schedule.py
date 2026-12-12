@@ -22,6 +22,7 @@ import numpy as np
 
 from uapd.pipeline import PipelineError, Region
 from uapd.regions import RegionModel
+from uapd.timing import Timings, timed_detect
 
 FIRST_RESULT_TIMEOUT = 120.0
 
@@ -52,6 +53,7 @@ class SyncRegions:
     def __init__(self, model: RegionModel, cycle_frames: int):
         self.model = model
         self.cycle_frames = cycle_frames
+        self.timings: Timings | None = None  # set by the pipeline
         self._regions: list[Region] = []
         self._source: int | None = None
         self._version = _version(model)  # thresholds the regions were filtered with
@@ -61,7 +63,7 @@ class SyncRegions:
     ) -> tuple[list[Region], int]:
         version = _version(self.model)
         if force or self._source is None or count - self._source >= self.cycle_frames:
-            self._regions = self.model.detect(frame)
+            self._regions = timed_detect(self.model, frame, self.timings)
             self._source = count
         elif version != self._version:
             regions = _refilter(self.model)
@@ -78,6 +80,7 @@ class BackgroundRegions:
     def __init__(self, model: RegionModel, cycle_frames: int):
         self.model = model
         self.cycle_frames = cycle_frames
+        self.timings: Timings | None = None  # set by the pipeline
         self._lock = threading.Lock()
         self._regions: list[Region] = []
         self._source: int | None = None
@@ -99,7 +102,7 @@ class BackgroundRegions:
             # counts as made with the old ones and update() filters it again.
             version = _version(self.model)
             try:
-                regions = self.model.detect(frame)
+                regions = timed_detect(self.model, frame, self.timings)
             except BaseException as exc:  # reported to the caller on its next update
                 self._error = exc
                 self._first.set()
@@ -118,7 +121,7 @@ class BackgroundRegions:
             raise PipelineError(f"region model failed: {self._error}") from self._error
         if force:
             version = _version(self.model)
-            regions = self.model.detect(frame)
+            regions = timed_detect(self.model, frame, self.timings)
             with self._lock:
                 self._regions, self._source = regions, count
                 self._version = version

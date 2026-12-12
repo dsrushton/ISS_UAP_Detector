@@ -15,6 +15,7 @@ import numpy as np
 
 from uapd.pipeline import Region
 from uapd.regions import RegionModel
+from uapd.timing import Timings, timed_detect
 
 # What the second model supplies unless told otherwise.
 SECOND_CLASSES = ("lf", "td", "sun", "nofeed", "panel")
@@ -30,6 +31,7 @@ class CombinedRegionModel:
         self.first = first
         self.second = second
         self.second_classes = tuple(second_classes)
+        self.timings: Timings | None = None  # set by the pipeline: each model's time
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -40,7 +42,9 @@ class CombinedRegionModel:
         }
 
     def detect(self, frame: np.ndarray) -> list[Region]:
-        return self._merge(self.first.detect(frame), self.second.detect(frame))
+        first = timed_detect(self.first, frame, self.timings)
+        second = timed_detect(self.second, frame, self.timings)
+        return self._merge(first, second)
 
     def _merge(self, first: list[Region], second: list[Region]) -> list[Region]:
         regions = [r for r in first if r.label not in self.second_classes]

@@ -24,6 +24,7 @@ Boxes are in cropped-frame coordinates.
 from __future__ import annotations
 
 import dataclasses
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,11 @@ from uapd.pipeline import (
 )
 from uapd.regions import RegionModel
 from uapd.regions.schedule import BackgroundRegions, SyncRegions
+from uapd.timing import (
+    EVALUATED,
+    SEARCH,
+    Timings,
+)
 from uapd.tracking import Tracker
 
 # Regions whose outline is taken out of the space mask: a space outline is an
@@ -69,6 +75,11 @@ class CorePipeline:
         self.background = background
         schedule = BackgroundRegions if background else SyncRegions
         self._schedule = schedule(region_model, config.regions.cycle_frames)
+        # What everything took, for whoever reports it (uapd.timing).
+        self.timings = Timings()
+        self._schedule.timings = self.timings
+        if hasattr(region_model, "timings"):  # two models used as one
+            region_model.timings = self.timings
         self._tracker = Tracker(config.tracking)
         self._frames_seen = 0
         self._area_regions: list | None = None  # the regions the search area was built from
@@ -152,6 +163,7 @@ class CorePipeline:
         ``avoid_boxes`` replaces the pipeline's own for this frame.
         ``refresh_regions`` runs the region model on this frame first.
         """
+        started = time.perf_counter()
         shape = cropped.shape[:2]
         count = self._frames_seen
         self._frames_seen += 1
@@ -189,6 +201,7 @@ class CorePipeline:
             region_boxes: dict[str, list[Box]] = {}
             for region in regions:
                 region_boxes.setdefault(region.label, []).append(region.box)
+            searching = time.perf_counter()
             found = find_candidates(
                 cropped,
                 self.search_area,
@@ -196,6 +209,7 @@ class CorePipeline:
                 region_boxes,
                 self.avoid_boxes if avoid_boxes is None else avoid_boxes,
             )
+            self.timings.add(SEARCH, time.perf_counter() - searching)
             for candidate in found.candidates:
                 if candidate.accepted:
                     accepted.append(Detection(box=candidate.box, metrics=candidate.metrics))
@@ -216,6 +230,7 @@ class CorePipeline:
         result.pending = tracked.pending
         result.confirmed_tracks = tracked.confirmed
         result.ended_tracks = tracked.ended
+        self.timings.add(EVALUATED, time.perf_counter() - started)
         return result
 
     def finish(self) -> list[TrackSummary]:

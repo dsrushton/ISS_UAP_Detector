@@ -126,3 +126,38 @@ Branch `v2.0`, with uncommitted work: synthetic objects and tuning (`uapd/synth.
 report and the shading of Earth and station in the live window. Defaults changed
 that day: `candidates.min_dimension` 3, `candidates.min_area` 9,
 `regions.darkness_area_threshold` 0.4.
+
+## First run, 11 December 2026
+
+Built as the `pixel-seg` kind (`uapd/train/pixel_seg.py`, `uapd/regions/pixel_seg.py`,
+`uapd/labels/pixelmap.py`) and trained once, quickly: `profiles/train-pixel-seg.toml`,
+60 frames of each folder (2,136 frames), 8 epochs of about 90 s. Run folder
+`models/20261211-153258-pixel-seg`; reports in `reports/pixel-seg`. "Known limits"
+above said nothing had been measured; this is the first measurement.
+
+Unlabelled pixels were trained as "not known", and the station only where it is
+labelled now. Not as "everything else".
+
+Against the YOLO outline model (`models/20261208-112555-yolo-seg/best.pt`), each
+with `models/20261210-145614-rcnn-boxes/best.pth` as second model where a clip is run:
+
+| | YOLO outline | per-pixel |
+|---|---|---|
+| Held-out label folders (450 frames new to both), mean overlap | 0.591 | 0.840 |
+| space / Earth / station overlap | 0.47 / 0.86 / 0.44 | 0.94 / 0.88 / 0.71 |
+| labelled pixels in no region | 25.9 % | 0.1 % |
+| `test_drift.mp4`: objects, frames found, other tracks | 4 of 4, 1342 of 1580, 0 | 4 of 4, 1480 of 1580, 0 |
+| five held clips: objects, frames found, other tracks | 78 of 120, 6542 of 11670, 2 | 81 of 120, 6936 of 11670, 3 |
+
+On frame 900 of the test clip the station reaches its left edge and the dark sky at
+lower middle is space (`reports/pixel-seg/frame900.jpg`).
+
+Open after this run:
+
+- One more track of something other than a planted object, on `iss2022.s24`. Not looked at.
+- `night.s25` found fewer frames (991 against 1056).
+- The validation score swung between 0.33 and 0.56 for epochs 2 to 6 and settled
+  only when the learning rate dropped at epoch 7. 0.0003 is too high for this network;
+  the next run should use 0.0001 and more of each folder.
+- Station overlap of 0.71 is measured against labels that are themselves cut short by
+  the January 2025 boxes, so it understates the model where it is right and the label is not.

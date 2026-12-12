@@ -6,6 +6,10 @@ runs the V2 core pipeline and hands the legacy code results in the shape it
 expects. A recording starts only for a confirmed track, so brief flashes no
 longer trigger one. Each recording gets a data file beside it (``uapd.events``).
 
+The detector works on every frame of the feed. The legacy performance report
+says how many frames were evaluated and how long each region model takes
+(``uapd.timing.report_lines``).
+
 Run from the repository root; the legacy modules use paths relative to it.
 """
 
@@ -28,6 +32,7 @@ from uapd.pipeline import STATE_DARK, STATE_NOFEED, FrameResult, PipelineError
 from uapd.pipelines.core import CorePipeline, build_core_pipeline
 from uapd.runtime import rawclips
 from uapd.runtime.rawclips import RawClips
+from uapd.timing import report_lines
 
 LEGACY_DIR = Path(__file__).resolve().parents[2] / "legacy"
 # If the loop falls this far behind schedule, restart the schedule from now.
@@ -91,7 +96,16 @@ class CoreDetector:
     # --- the interface the legacy main loop uses -------------------------------------
 
     def set_logger(self, logger: Any) -> None:
-        pass
+        # The legacy performance report asks for the detector's lines each time.
+        if hasattr(logger, "extra_lines"):
+            logger.extra_lines = self.performance_lines
+
+    def performance_lines(self, seconds: float) -> list[str]:
+        """What the detector did since the last report: frames evaluated, and how
+        long the detection and each region model took."""
+        if self.pipeline is None:
+            return []
+        return report_lines(self.pipeline.timings.take(), seconds)
 
     def initialize_model(self) -> bool:
         try:
@@ -286,11 +300,13 @@ def run_live(
     weights: str | Path,
     source: str | None = None,
     second_weights: str | Path | None = None,
+    restream: bool = False,
 ) -> None:
     """Run the live app until it is quit. ``source`` is a video file or a YouTube URL.
 
     ``second_weights`` is a second region model for the small and whole-frame
-    classes (see ``build_core_pipeline``).
+    classes (see ``build_core_pipeline``). ``restream`` starts the YouTube restream
+    with the first frame, as pressing s in the window would.
     """
     if not (LEGACY_DIR / "SOD_Main.py").is_file():
         raise PipelineError(f"legacy app not found in {LEGACY_DIR}")
@@ -327,6 +343,7 @@ def run_live(
             self.detector = CoreDetector(build, SOD_Detections.DetectionResults)
             self.detector.settings = link.settings
             self._holding = False  # the first test frame is held on screen
+            self._restream_wanted = restream  # until the first frame
             self._frames = 0
             self._was_recording = False
             self._capture_started: tuple[int, int] | None = None  # (number, frame)
@@ -409,6 +426,9 @@ def run_live(
 
         def process_frame(self, frame: np.ndarray, *args: Any, **kwargs: Any):
             self._wait_for_frame_time()
+            if self._restream_wanted:
+                self._restream_wanted = False
+                self.toggle_streaming()
             self._hold_test_frame()
             if self._test_clip is not None:
                 # The clip takes the feed's place frame for frame, so it is cropped,
@@ -427,7 +447,18 @@ def run_live(
             testing = self._test_clip is not None or self._holding
             if not testing and frame is not None and not self._raw_off:
                 self._raw_clips().add(frame)
-            outcome = super().process_frame(frame, *args, **kwargs)
+            # The frame's work as the report's "Per frame" line counts it, tallied
+            # by what the region models were doing meanwhile.
+            pipeline = self.detector.pipeline
+            timings = pipeline.timings if pipeline is not None else None
+            started = time.perf_counter()
+            if timings is not None:
+                timings.frame_started()
+            try:
+                outcome = super().process_frame(frame, *args, **kwargs)
+            finally:
+                if timings is not None:
+                    timings.frame_finished(time.perf_counter() - started)
             result = self.detector.last_result
             if result is not None and self.video is not None:
                 if self.events is None:

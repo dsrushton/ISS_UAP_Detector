@@ -1,0 +1,20 @@
+# First run of the per-pixel model (docs/PER_PIXEL_SEG.md): space, Earth and
+# station pixel by pixel. A quick one: 60 frames of each folder, 8 epochs.
+#
+#   uapd train --config profiles/train-pixel-seg.toml \
+#       --data data/masks-jan --data data/collected/frames \
+#       --baseline models/20261208-112555-yolo-seg/best.pt
+#
+# The two held-out folders are the ones the YOLO outline model of 8 December
+# (20261208-112555-yolo-seg) was not trained on either, so the two models are
+# compared on frames new to both.
+kind = "pixel-seg"
+epochs = 8
+batch_size = 8
+learning_rate = 0.0003
+workers = 8
+train_frames_per_folder = 60
+val_folders = [
+  "data/collected/frames/20261207-220906_f0031",
+  "data/masks-jan/sample_9-11/frames_1",
+]

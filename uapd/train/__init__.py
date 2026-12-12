@@ -95,10 +95,17 @@ def _yolo_boxes(job: TrainJob) -> dict[str, Any]:
     return train_yolo_boxes(job)
 
 
+def _pixel_seg(job: TrainJob) -> dict[str, Any]:
+    from uapd.train.pixel_seg import train_pixel_seg
+
+    return train_pixel_seg(job)
+
+
 TRAINERS: dict[str, Callable[[TrainJob], dict[str, Any]]] = {
     "rcnn-boxes": _rcnn_boxes,
     "yolo-seg": _yolo_seg,
     "yolo-boxes": _yolo_boxes,
+    "pixel-seg": _pixel_seg,
 }
 
 

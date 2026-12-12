@@ -65,6 +65,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--second-weights", help=SECOND_HELP)
     run.add_argument("--profile", help="TOML profile to apply over the defaults")
+    run.add_argument(
+        "--restream",
+        action="store_true",
+        help="start the YouTube restream with the first frame, as pressing s would",
+    )
 
     tr = sub.add_parser(
         "train", help="train a region model on labelled frames; writes a run folder"
@@ -79,7 +84,8 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--config", help="TOML file of training settings")
     tr.add_argument(
         "--kind",
-        help="which trainer: rcnn-boxes (boxes, the default), yolo-seg (outlines) or yolo-boxes",
+        help="which trainer: rcnn-boxes (boxes, the default), yolo-seg (outlines), yolo-boxes "
+        "or pixel-seg (space, Earth and station pixel by pixel)",
     )
     tr.add_argument("--out", default="models", help="where run folders go (default: models)")
     tr.add_argument("--epochs", type=int)
@@ -432,7 +438,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     config = Config.load(args.profile) if args.profile else Config()
     try:
-        run_live(config, args.weights, args.source, args.second_weights)
+        run_live(config, args.weights, args.source, args.second_weights, restream=args.restream)
     except KeyboardInterrupt:
         pass
     # The legacy restream leaves threads running that keep the process alive after

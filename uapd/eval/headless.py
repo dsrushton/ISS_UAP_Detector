@@ -23,8 +23,9 @@ import numpy as np
 from uapd import __version__
 from uapd.pipeline import Detection, FrameResult, Pipeline, region_record
 from uapd.sources import FrameSource
+from uapd.timing import summary_ms
 
-REPORT_SCHEMA_VERSION = 3
+REPORT_SCHEMA_VERSION = 4
 FRAME_MODES = ("detections", "candidates", "all")
 
 
@@ -59,6 +60,10 @@ def run_eval(
     transients = 0
     faint_total = 0
     rejected_by_gate: Counter[str] = Counter()
+
+    timings = getattr(pipeline, "timings", None)
+    if timings is not None:
+        timings.take()  # nothing from before this run
 
     started = time.perf_counter()
     for index, frame in source.frames():
@@ -121,6 +126,9 @@ def run_eval(
             "date": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
             "elapsed_seconds": round(elapsed, 3),
             "frame_ms": _timing(durations),
+            # What took the time: each frame, its candidate search, and each run
+            # of each region model (count, mean, max).
+            "timings_ms": summary_ms(timings.take()) if timings is not None else None,
         },
     }
 

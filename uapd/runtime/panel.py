@@ -66,7 +66,7 @@ NUMBERS = (
 # And as tick boxes. The panel and station filters (filter_panel, filter_iss) are
 # left to the profile: with an outline model those are already outside the space
 # that is searched.
-SWITCHES = (("filter_lf", "Ban objects on lens flares"),)
+SWITCHES = (("filter_lf", "Filter Lens Flares"),)
 
 
 @dataclasses.dataclass

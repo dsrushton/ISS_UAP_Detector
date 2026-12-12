@@ -20,6 +20,7 @@ TRAIN_KINDS = {
     "rcnn-boxes": "Boxes (Faster R-CNN)",
     "yolo-seg": "Outlines (YOLO segmentation)",
     "yolo-boxes": "Boxes (YOLO)",
+    "pixel-seg": "Fields, pixel by pixel (DeepLabV3)",
 }
 PAD = 12
 
@@ -248,6 +249,10 @@ class DetectPage(Page):
             buttons, text="Force stop", command=self.stop, state="disabled"
         )
         self.stop_button.pack(side="left", padx=6)
+        self.restream = tk.BooleanVar(value=s.restream)
+        ttk.Checkbutton(buttons, text="Start streaming", variable=self.restream).pack(
+            side="left", padx=6
+        )
         ttk.Label(
             self,
             text="In the video window: q quits and saves, s starts or stops the restream, "
@@ -313,6 +318,7 @@ class DetectPage(Page):
         self.settings.weights = self.weights.get()
         self.settings.second_weights = self.second_weights.get()
         self.settings.profile = self.profile.get()
+        self.settings.restream = bool(self.restream.get())
 
     def begin(self) -> None:
         self.collect()

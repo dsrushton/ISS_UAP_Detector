@@ -32,6 +32,7 @@ class Settings:
     # Optional second model for lens flares, sun, panels, total darkness and no feed.
     second_weights: str = ""
     profile: str = ""
+    restream: bool = False  # start the YouTube restream with the detector
     # Retrain
     data: list[str] = field(default_factory=list)
     train_out: str = "models"
@@ -90,6 +91,8 @@ def detect_command(settings: Settings) -> list[str]:
         command += ["--second-weights", settings.second_weights.strip()]
     if settings.profile.strip():
         command += ["--profile", settings.profile.strip()]
+    if settings.restream:
+        command.append("--restream")
     return command
 
 
