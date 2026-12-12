@@ -247,3 +247,29 @@ def test_a_capture_that_started_on_the_no_feed_card_is_deleted(tmp_path):
     assert sorted(p.name for p in videos.iterdir()) == ["00008.avi"]
     assert sorted(p.name for p in stills.iterdir()) == ["00008-a.jpg", "00070-a.jpg"]
     assert delete_capture(videos, stills, 7) == []
+
+
+def test_nothing_is_saved_for_test_material(capsys):
+    from types import SimpleNamespace
+
+    from uapd.runtime.live import nothing_saved
+
+    stopped = []
+    video = SimpleNamespace(recording=True, stop_recording=lambda: stopped.append(True))
+    capture = object()
+    system = SimpleNamespace(video=video, capture=capture)
+
+    with nothing_saved(system, off=False):
+        assert system.video is video and system.capture is capture
+    assert not stopped
+
+    try:
+        with nothing_saved(system, off=True):
+            # The legacy loop finds no recorder and no still writer to start.
+            assert system.video is None and system.capture is None
+            raise RuntimeError("the frame failed")
+    except RuntimeError:
+        pass
+    assert stopped == [True]  # the feed's recording ended where the test began
+    assert system.video is video and system.capture is capture
+    assert "stopped the recording" in capsys.readouterr().out

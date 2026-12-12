@@ -15,6 +15,7 @@ Run from the repository root; the legacy modules use paths relative to it.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import queue
 import sys
@@ -67,6 +68,25 @@ def delete_capture(video_dir: str | Path, still_dir: str | Path, number: int) ->
         except FileNotFoundError:
             pass
     return gone
+
+
+@contextlib.contextmanager
+def nothing_saved(system: Any, off: bool):
+    """While ``off``, the legacy loop inside has no recorder and no still writer:
+    a detection is found, drawn and reported as ever, and nothing is written to
+    disk for it. Used for test material, whose captures nobody wants kept."""
+    if not off:
+        yield
+        return
+    video, capture = system.video, system.capture
+    if video is not None and video.recording:
+        video.stop_recording()  # a capture of the feed ends where the test begins
+        print("\nTest material: stopped the recording in progress")
+    system.video = system.capture = None
+    try:
+        yield
+    finally:
+        system.video, system.capture = video, capture
 
 
 class CoreDetector:
@@ -365,6 +385,7 @@ def run_live(
             self._frame_due: float | None = None  # when the next frame should be processed
             self._test_clip: cv2.VideoCapture | None = None
             self._after_test_clip = False
+            self._in_test_frames = False
 
         def start_test_injection(self, *args: Any, **kwargs: Any) -> None:
             """T: play the test clip, then the test frames; T again stops the clip."""
@@ -442,7 +463,7 @@ def run_live(
             self._hold_test_frame()
             if self._test_clip is not None:
                 # The clip takes the feed's place frame for frame, so it is cropped,
-                # searched, shown and recorded exactly as the feed would be.
+                # searched and shown exactly as the feed would be. It is not recorded.
                 clip_frame = self._test_clip_frame(frame)
                 if clip_frame is None:
                     self._end_test_clip()
@@ -464,8 +485,16 @@ def run_live(
             started = time.perf_counter()
             if timings is not None:
                 timings.frame_started()
+            # Test frames, like the clip and the held frame, are named in the event
+            # data, and nothing found in any of them starts or feeds a capture.
+            frames = self.inject_test_frames > 0 and not testing
+            if frames != self._in_test_frames:
+                self._in_test_frames = frames
+                if frames or not testing:
+                    self._note_test_clip("the test frames" if frames else None)
             try:
-                outcome = super().process_frame(frame, *args, **kwargs)
+                with nothing_saved(self, testing or frames):
+                    outcome = super().process_frame(frame, *args, **kwargs)
             finally:
                 if timings is not None:
                     timings.frame_finished(time.perf_counter() - started)

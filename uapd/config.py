@@ -84,10 +84,13 @@ class CandidateConfig:
     max_height: int = 100
     min_area: int = 9
     max_aspect_ratio: float = 20.0
-    min_object_brightness: int = 10
+    # The four brightness and top-edge values below are the ones the live control
+    # panel was left at on 12 December 2026 (V1's were 10, 23, 23; the edge was 10).
+    # They were chosen by watching the live feed, not scored on planted clips.
+    min_object_brightness: int = 20
     max_object_brightness: int = 200
-    max_bg_brightness: int = 23
-    min_contrast: int = 23
+    max_bg_brightness: int = 18
+    min_contrast: int = 10
     dark_region_threshold: int = 10
     morph_kernel_size: int = 1
     # Width of the ring around an object that is measured as its background.
@@ -95,7 +98,7 @@ class CandidateConfig:
     # An object whose box starts fewer than this many pixels below the top edge of
     # the cropped frame is rejected: the camera leaves artifacts along that edge.
     # Nearness to the station, the Earth and the other edges rejects nothing.
-    top_margin: int = 10
+    top_margin: int = 7
     # Safety limit on candidates measured per frame (largest first). Hitting it is recorded.
     max_candidates: int = 200
     # Candidates whose brightest pixel is below min_contrast cannot pass the contrast

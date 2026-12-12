@@ -12,6 +12,13 @@ SHAPE = (200, 300)  # height, width
 WHOLE_FRAME = [(0.0, 0.0, 300.0, 200.0)]
 
 
+# The gate values these tests were written against, so that a change of the
+# defaults does not change what they test.
+GATES = CandidateConfig(
+    min_object_brightness=10, max_bg_brightness=23, min_contrast=23, top_margin=10
+)
+
+
 def _frame(*squares: tuple[int, int, int, int, int]) -> np.ndarray:
     """A black frame with filled rectangles (x, y, w, h, brightness)."""
     frame = np.zeros((*SHAPE, 3), np.uint8)
@@ -22,7 +29,7 @@ def _frame(*squares: tuple[int, int, int, int, int]) -> np.ndarray:
 
 def _find(frame, config=None, space=WHOLE_FRAME, **kwargs):
     area = build_search_area(SHAPE, space)
-    return find_candidates(frame, area, config or CandidateConfig(), **kwargs)
+    return find_candidates(frame, area, config or GATES, **kwargs)
 
 
 def test_measurements_are_full_resolution_and_exact():
@@ -90,7 +97,7 @@ def test_gates(square, gate):
 
 
 def test_aspect_ratio_gate():
-    config = dataclasses.replace(CandidateConfig(), max_aspect_ratio=3.0)
+    config = dataclasses.replace(GATES, max_aspect_ratio=3.0)
     (candidate,) = _find(_frame((100, 80, 40, 8, 150)), config).candidates
     assert candidate.failed == ("aspect_ratio",)
 
@@ -112,7 +119,7 @@ def test_only_the_top_edge_of_the_frame_rejects():
     assert below.metrics["top_distance"] == 10
     assert below.accepted
 
-    off = dataclasses.replace(CandidateConfig(), top_margin=0)
+    off = dataclasses.replace(GATES, top_margin=0)
     assert _find(_frame((100, 1, 10, 10, 150)), off).candidates[0].accepted
 
 
@@ -151,7 +158,7 @@ def test_avoid_boxes():
     assert miss.accepted
 
 
-MEASURE_FAINT = dataclasses.replace(CandidateConfig(), measure_faint=True)
+MEASURE_FAINT = dataclasses.replace(GATES, measure_faint=True)
 
 
 def test_every_failed_gate_is_listed():
@@ -186,7 +193,7 @@ def test_bright_enough_candidates_are_never_set_aside():
 
 def test_candidate_limit_keeps_the_largest_and_reports_the_total():
     squares = [(20 + 30 * i, 80, 6 + i, 6 + i, 150) for i in range(6)]
-    config = dataclasses.replace(CandidateConfig(), max_candidates=4)
+    config = dataclasses.replace(GATES, max_candidates=4)
     found = _find(_frame(*squares), config)
     assert found.found == 6
     assert found.truncated
@@ -206,7 +213,7 @@ def test_no_space_no_candidates():
 def test_frame_must_match_the_search_area():
     area = build_search_area(SHAPE, WHOLE_FRAME)
     with pytest.raises(ValueError, match="search area"):
-        find_candidates(np.zeros((100, 100, 3), np.uint8), area, CandidateConfig())
+        find_candidates(np.zeros((100, 100, 3), np.uint8), area, GATES)
 
 
 def test_search_area_follows_outlines_and_leaves_out_other_regions():

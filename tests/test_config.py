@@ -14,8 +14,11 @@ def test_defaults_match_v1_constants():
     assert config.frame.crop_right == 176
     assert config.regions.cycle_frames == 120
     assert config.regions.thresholds["lf"] == 0.99
-    assert config.candidates.min_contrast == 23
-    assert config.candidates.max_bg_brightness == 23
+    # No longer V1's: the values the control panel was left at on 12 December 2026.
+    assert config.candidates.min_contrast == 10
+    assert config.candidates.max_bg_brightness == 18
+    assert config.candidates.min_object_brightness == 20
+    assert config.candidates.top_margin == 7
     assert config.capture.post_detection_seconds == 2.1
 
 

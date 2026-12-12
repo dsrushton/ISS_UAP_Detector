@@ -28,7 +28,7 @@ def fake_registered(monkeypatch, fake_pipeline):
 def test_config_prints_defaults(capsys):
     assert cli.main(["config"]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert data["candidates"]["min_contrast"] == 23
+    assert data["candidates"]["min_contrast"] == 10
     assert len(data["fingerprint"]) == 12
 
 

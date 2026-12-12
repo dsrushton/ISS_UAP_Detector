@@ -25,7 +25,7 @@ def test_a_setting_is_better_only_without_more_tracks_of_other_things():
 def test_settings_are_applied_to_a_copy_of_the_config():
     config = Config()
     changed = with_candidates(config, {"min_contrast": 15})
-    assert changed.candidates.min_contrast == 15 and config.candidates.min_contrast == 23
+    assert changed.candidates.min_contrast == 15 and config.candidates.min_contrast == 10
     assert changed.fingerprint() != config.fingerprint()
 
 

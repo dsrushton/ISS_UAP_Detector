@@ -13,7 +13,14 @@ from uapd.pipeline import PipelineError, Region
 from uapd.pipelines.core import CorePipeline
 
 # Persistence gate off here; tests/test_tracking.py covers it.
-CONFIG = Config.from_dict({"regions": {"cycle_frames": 5}, "tracking": {"confirm_frames": 1}})
+CONFIG = Config.from_dict(
+    {
+        "regions": {"cycle_frames": 5},
+        "tracking": {"confirm_frames": 1},
+        # The gate values these tests were written against.
+        "candidates": {"min_object_brightness": 10, "min_contrast": 23},
+    }
+)
 CROP_LEFT = CONFIG.frame.crop_left
 CROPPED_WIDTH = 1280 - CROP_LEFT - CONFIG.frame.crop_right
 
