@@ -11,7 +11,14 @@ Three sections:
 * What counts as an object: the candidate gates (``CandidateConfig``). A change
   is handed to the detector through ``PanelLink.settings`` and used from the
   next frame. It is for trying things: nothing is saved, and a restart goes back
-  to the profile's values. Each event file lists the changes in force.
+  to the profile's values. Each event file lists the changes in force. The
+  "Reject sky noise" box turns the sky-noise gate on and off
+  (``CandidateConfig.noise_gate``); the number above it is how far above the sky
+  an object's brightest pixel must be, in units of that frame's noise. The "Reject fixed
+  spots" box does the same for the fixed-spot gate (``uapd.fixedspots``). The
+  total-darkness box and its number are ``RegionConfig.darkness_area_threshold``:
+  how much of the picture a total-darkness region must cover to stop detection,
+  as a percentage; unticked, total darkness never stops it.
 * Test: holds the first test frame on screen for as long as the box is ticked,
   so a setting can be changed and its effect on one picture seen.
 
@@ -62,11 +69,34 @@ NUMBERS = (
     ("dark_region_threshold", "Dark sky detection maximum", 0, 255),
     ("top_margin", "Distance from the top edge of the picture, least (px)", 0, 200),
     ("morph_kernel_size", "Clean-up brush (px)", 1, 15),
+    ("noise_peak_sigmas", "Sky noise: brightest pixel above the sky, times its noise", 1, 100),
+    ("noise_peak_min", "Sky noise: brightest pixel at least (0 to 255)", 0, 255),
 )
 # And as tick boxes. The panel and station filters (filter_panel, filter_iss) are
 # left to the profile: with an outline model those are already outside the space
 # that is searched.
-SWITCHES = (("filter_lf", "Filter Lens Flares"),)
+SWITCHES = (
+    ("filter_lf", "Filter Lens Flares"),
+    ("noise_gate", "Reject sky noise (measure each frame's sky; needs a bright pixel)"),
+    ("fixed_gate", "Reject fixed spots (hot pixels: bright in one place for 10 s or more)"),
+)
+
+
+DARKNESS = "darkness_area_threshold"
+DARKNESS_OFF = 1.0  # a region covers at most the whole picture, never more
+DARKNESS_SAYS = "Total darkness stops detection when it covers more than (% of the picture)"
+
+
+def darkness_threshold(stops: bool, percent: int) -> float:
+    """The share of the picture the panel's total-darkness fields stand for."""
+    return round(percent / 100, 2) if stops else DARKNESS_OFF
+
+
+def darkness_fields(share: float) -> tuple[bool, int]:
+    """The tick box and the percentage that show a share of the picture."""
+    if share >= DARKNESS_OFF:
+        return False, round(Config().regions.darkness_area_threshold * 100)
+    return True, round(share * 100)
 
 
 @dataclasses.dataclass
@@ -96,9 +126,7 @@ def float_window(title: str, pid: int) -> bool | None:
         listed = subprocess.run(
             ["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=2
         )
-        windows = [
-            w for w in json.loads(listed.stdout) if w["title"] == title and w["pid"] == pid
-        ]
+        windows = [w for w in json.loads(listed.stdout) if w["title"] == title and w["pid"] == pid]
         if not windows:
             return False
         if not windows[0]["floating"]:
@@ -138,6 +166,7 @@ def live_panel(
     ``ParameterConsole``), whose thread, ``start`` and ``stop`` it keeps."""
     link = link or PanelLink()
     start_values = dataclasses.asdict(config.candidates)
+    start_values[DARKNESS] = config.regions.darkness_area_threshold
 
     def read() -> list[ModelThresholds]:
         return model_thresholds(weights, config.regions, second_weights or None)
@@ -178,7 +207,7 @@ def live_panel(
             self._switches: dict[str, tk.BooleanVar] = {}
             for row, (name, says, least, most) in enumerate(NUMBERS):
                 ttk.Label(frame, text=says).grid(row=row, column=0, sticky="w")
-                var = tk.StringVar(value=str(start_values[name]))
+                var = tk.StringVar(value=f"{start_values[name]:g}")
                 box = ttk.Spinbox(
                     frame, from_=least, to=most, textvariable=var, width=6,
                     command=self._apply_settings,
@@ -195,6 +224,21 @@ def live_panel(
                 )
                 self._switches[name] = var
                 row += 1
+            stops, percent = darkness_fields(start_values[DARKNESS])
+            self._td_shown = percent  # the last percentage that was a number in range
+            self._td_stops = tk.BooleanVar(value=stops)
+            self._td_percent = tk.StringVar(value=str(percent))
+            ttk.Checkbutton(
+                frame, text=DARKNESS_SAYS, variable=self._td_stops, command=self._apply_settings
+            ).grid(row=row, column=0, sticky="w")
+            box = ttk.Spinbox(
+                frame, from_=0, to=99, textvariable=self._td_percent, width=6,
+                command=self._apply_settings,
+            )  # fmt: skip
+            box.grid(row=row, column=1, sticky="e", padx=(8, 0), pady=1)
+            box.bind("<Return>", lambda _e: self._apply_settings())
+            box.bind("<FocusOut>", lambda _e: self._apply_settings())
+            row += 1
             foot = ttk.Frame(frame)
             foot.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(6, 0))
             note = "Pixels are the feed's own. Brightness is 0 to 255.\nUsed at once, not saved."
@@ -218,6 +262,15 @@ def live_panel(
                 shown[name] = value
             for name, _ in SWITCHES:
                 shown[name] = bool(self._switches[name].get())
+            try:
+                percent = int(float(self._td_percent.get()))
+            except ValueError:
+                percent = None
+            if percent is None or not 0 <= percent <= 99:
+                percent = self._td_shown
+            self._td_shown = percent
+            self._td_percent.set(str(percent))
+            shown[DARKNESS] = darkness_threshold(bool(self._td_stops.get()), percent)
             return shown
 
         def _apply_settings(self) -> None:
@@ -228,9 +281,12 @@ def live_panel(
 
         def _start_values(self) -> None:
             for name, _, _, _ in NUMBERS:
-                self._numbers[name].set(str(start_values[name]))
+                self._numbers[name].set(f"{start_values[name]:g}")
             for name, _ in SWITCHES:
                 self._switches[name].set(bool(start_values[name]))
+            stops, percent = darkness_fields(start_values[DARKNESS])
+            self._td_stops.set(stops)
+            self._td_percent.set(str(percent))
             self._apply_settings()
 
         # --- test -----------------------------------------------------------------

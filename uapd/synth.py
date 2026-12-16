@@ -339,6 +339,8 @@ def plant_clip(
     crop: tuple[int, int] = (0, 0),
     objects: list[SynthObject] | None = None,
     progress: Callable[[int, int], None] | None = None,
+    searched: Callable[[np.ndarray, int], np.ndarray] | None = None,
+    searched_by: Any = None,
 ) -> dict[str, Any]:
     """Write ``out`` (a video) as ``source`` with ``count`` objects planted, and
     ``<out>.truth.json`` beside it. Returns a summary.
@@ -349,6 +351,14 @@ def plant_clip(
     ``crop`` is the width of the black bars left and right of the picture, which
     the detector cuts off: nothing is planted there. ``first_frame`` starts the
     clip that far into ``source``, so one recording can give several clips.
+
+    ``searched`` narrows the sky to where a detector looks: given a full frame
+    and its index in the clip it returns a mask of the frame, non-zero where the
+    detector searches. Dark sky by brightness alone takes in the night side of
+    the Earth and an unlit station, which a region model calls Earth and
+    station; objects planted there are never searched for, and a score counts
+    them as missed. ``searched_by`` says what made the mask and goes into the
+    truth file.
     """
     source, out = Path(source), Path(out)
     if shutil.which("ffmpeg") is None:
@@ -373,14 +383,18 @@ def plant_clip(
             raise SynthError(f"could not read the middle of {source}")
         rng = np.random.default_rng(seed)
 
-        def sky(frame: np.ndarray) -> np.ndarray:
+        def sky(frame: np.ndarray, index: int) -> np.ndarray:
             mask = sky_mask(frame)
             mask[:, : crop[0]] = 0
             mask[:, width - crop[1] :] = 0
+            if searched is not None:
+                inside = (searched(frame, index) > 0).astype(np.uint8)
+                # Drawn in from its edge, as the dark sky is.
+                mask *= cv2.erode(inside, np.ones((13, 13), np.uint8))
             return mask
 
         if objects is None:
-            objects = make_objects(rng, count, total, sky(middle))
+            objects = make_objects(rng, count, total, sky(middle, total // 2))
         cap.set(cv2.CAP_PROP_POS_FRAMES, first_frame)
 
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -401,7 +415,7 @@ def plant_clip(
                 ok, frame = cap.read()
                 if not ok:
                     break
-                records = _plant_frame(frame, objects, index, sky(frame))
+                records = _plant_frame(frame, objects, index, sky(frame, index))
                 if records:
                     frames[str(index)] = records
                 writer.stdin.write(frame.tobytes())
@@ -428,6 +442,7 @@ def plant_clip(
             frame_count=done,
             first_frame=first_frame,
             crop=list(crop),
+            **({"sky_searched_by": searched_by} if searched is not None else {}),
         ),
     )
     return {"clip": str(out), "truth": str(truth_path), "frames": done, "objects": len(objects)}

@@ -33,7 +33,7 @@ class CaptureManager:
         self.save_dir = save_dir
         self.raw_dir = os.path.join(save_dir, RAW_SUBDIR)
         self.current_video_number = None
-        self.current_jpg_suffix = 'a'
+        self.current_jpg_suffix = 1
         self.last_save_time = 0
         
         # Initialize pause timer
@@ -121,7 +121,7 @@ class CaptureManager:
             video_number: The video number to track
         """
         self.current_video_number = video_number
-        self.current_jpg_suffix = 'a'
+        self.current_jpg_suffix = 1
         self.last_save_time = 0
 
     def get_next_filename(self, check_interval: bool = True) -> Optional[str]:
@@ -143,7 +143,7 @@ class CaptureManager:
         # If we have a video number, use the proper naming convention
         if self.current_video_number is not None:
             filename = f"{self.current_video_number:05d}-{self.current_jpg_suffix}.jpg"
-            self.current_jpg_suffix = chr(ord(self.current_jpg_suffix) + 1)
+            self.current_jpg_suffix += 1  # 00136-1.jpg, 00136-2.jpg, ...
             self.last_save_time = current_time
             return filename
         else:
@@ -302,7 +302,7 @@ class CaptureManager:
     def set_video_counter(self, counter: int) -> None:
         """Set current video number and reset jpg suffix."""
         self.current_video_number = counter
-        self.current_jpg_suffix = 'a'
+        self.current_jpg_suffix = 1
 
     def get_detection_count(self, video_number: int) -> int:
         """
@@ -315,7 +315,7 @@ class CaptureManager:
             int: Number of detections (0 if no detections found)
         """
         count = 0
-        # Count files matching pattern XXXXX-[a-z].jpg
+        # Count files matching pattern XXXXX-N.jpg (older captures: XXXXX-a.jpg)
         for f in os.listdir(self.save_dir):
             if f.startswith(f"{video_number:05d}-") and f.endswith(".jpg"):
                 count += 1

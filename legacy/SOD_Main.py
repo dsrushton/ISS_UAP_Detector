@@ -391,15 +391,7 @@ class SpaceObjectDetectionSystem:
                     
                     # Show stream cycling info
                     if hasattr(self.stream, 'auto_restart') and self.stream.auto_restart:
-                        try:
-                            # If we can import settings, use them
-                            from youtube_config import STREAM_CYCLE_SECONDS
-                            hours = STREAM_CYCLE_SECONDS // 3600
-                            minutes = (STREAM_CYCLE_SECONDS % 3600) // 60
-                            print(f"Stream cycling is enabled - will restart every {hours}h {minutes}m to avoid YouTube limits")
-                        except ImportError:
-                            # Default settings
-                            print("Stream cycling is enabled - will restart every 11h 55m to avoid YouTube limits")
+                        print("Stream cycling is enabled - stops at 11:59 and starts again at 12:00, am and pm")
                     
                     self.last_streaming_message_time = current_time
             else:
@@ -582,7 +574,7 @@ class SpaceObjectDetectionSystem:
                         self.capture.save_detection(annotated_frame, debug_view, check_interval=False)
             # Process detections for saving JPGs with incremented suffixes
             # This ensures that subsequent detections during the same video recording
-            # are saved with incremented suffixes (-a, -b, -c, etc.)
+            # are saved with incremented suffixes (-1, -2, -3, etc.)
             elif has_detection and self.video and self.video.recording and self.capture:
                 # Only save if we're within the POST_DETECTION_SECONDS window and
                 # at least SAVE_INTERVAL has elapsed since the last JPG save.
@@ -643,14 +635,11 @@ class SpaceObjectDetectionSystem:
                 self._cleanup()
                 return False
             elif key == ord('t'):
-                if self.inject_test_frames > 0:
-                    # If already in test mode, stop it
-                    self.inject_test_frames = 0
-                    self.current_test_image = 0
-                    print("\nStopped test frame cycle, returning to main feed")
-                else:
-                    # Start cycling through all test frames
-                    self.start_test_injection()
+                # T starts the tests, and during them moves on to the next one.
+                self.next_test()
+            elif key in (13, 10):
+                # Enter leaves the tests.
+                self.stop_tests()
             elif key == ord('b'):
                 if self.inject_test_frames > 0:
                     # Exit test frame mode
@@ -994,11 +983,9 @@ class SpaceObjectDetectionSystem:
             pass
             
         try:
-            from youtube_config import ENABLE_STREAM_CYCLING, STREAM_CYCLE_SECONDS
+            from youtube_config import ENABLE_STREAM_CYCLING
             if ENABLE_STREAM_CYCLING:
-                hours = STREAM_CYCLE_SECONDS // 3600
-                minutes = (STREAM_CYCLE_SECONDS % 3600) // 60
-                print(f"\nYouTube stream cycling: Enabled (restart every {hours}h {minutes}m)")
+                print("\nYouTube stream cycling: Enabled (stops at 11:59, starts again at 12:00, am and pm)")
                 
                 if api_available:
                     print("YouTube API integration: Available")
@@ -1099,6 +1086,23 @@ class SpaceObjectDetectionSystem:
         except Exception as e:
             print(f"Error loading test images: {e}")
             return False
+
+    def next_test(self) -> None:
+        """T: start the test frames, or during them go to the next frame (after
+        the last, the first again)."""
+        if self.inject_test_frames > 0 and self.test_images:
+            self.current_test_image = (self.current_test_image + 1) % len(self.test_images)
+            self.inject_test_frames = self.frame_display_start
+            print(f"\nMoving to test frame {self.current_test_image + 1}/{len(self.test_images)}")
+        else:
+            self.start_test_injection()
+
+    def stop_tests(self) -> None:
+        """Enter: leave the tests and go back to the main feed."""
+        if self.inject_test_frames > 0:
+            self.inject_test_frames = 0
+            self.current_test_image = 0
+            print("\nStopped test frame cycle, returning to main feed")
 
     def start_test_injection(self, frames: int = 10) -> None:
         """Start test frame injection."""

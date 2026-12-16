@@ -225,3 +225,89 @@ def test_search_area_follows_outlines_and_leaves_out_other_regions():
     assert area.mask[50, 20] == 255  # inside the outline
     assert area.mask[90, 90] == 0  # inside the outline's bounding box, outside the outline
     assert area.mask[5, 5] == 0  # another region's shape, taken out of space
+
+
+# --- the sky-noise gate -----------------------------------------------------------
+
+
+def _noisy_frame(seed: int = 1) -> np.ndarray:
+    """A night-side sky: every pixel 0 to 30, so few are "dark" at a threshold of 4."""
+    rng = np.random.default_rng(seed)
+    sky = rng.integers(0, 31, SHAPE, dtype=np.uint8)
+    return np.repeat(sky[:, :, None], 3, axis=2)
+
+
+def _with_point(frame: np.ndarray, x: int = 150, y: int = 100) -> np.ndarray:
+    frame = frame.copy()
+    frame[y : y + 5, x : x + 5] = 90
+    frame[y + 1 : y + 4, x + 1 : x + 4] = 220
+    return frame
+
+
+NIGHT = dataclasses.replace(
+    CandidateConfig(), dark_region_threshold=4, min_dimension=4, min_area=16
+)
+NIGHT_GATED = dataclasses.replace(NIGHT, noise_gate=True)
+
+
+def test_sky_noise_is_measured_on_the_searched_sky_only():
+    frame = _noisy_frame()
+    frame[:, 150:] = 255  # not sky: outside the space box
+    area = build_search_area(SHAPE, [(0.0, 0.0, 149.0, 200.0)])
+    found = find_candidates(frame, area, NIGHT_GATED)
+    noise = found.noise
+    assert 14.5 < noise.median < 15.5
+    assert 10 < noise.sigma < 13  # uniform 0..30: median distance 8, x 1.4826
+    assert noise.dark_threshold == int(noise.median + noise.sigma)
+    assert noise.peak_floor == noise.median + 15 * noise.sigma
+
+
+def test_clean_sky_keeps_the_configured_dark_threshold():
+    found = _find(_frame((100, 80, 10, 10, 150)), dataclasses.replace(GATES, noise_gate=True))
+    assert found.noise.median < 0.01 and found.noise.sigma == 1.0
+    assert found.noise.dark_threshold == GATES.dark_region_threshold
+    assert [c.accepted for c in found.candidates] == [True]
+
+
+def test_noise_gate_finds_the_point_a_fixed_dark_threshold_loses():
+    frame = _with_point(_noisy_frame())
+    near = lambda c: abs(c.box[0] - 150) < 6 and abs(c.box[1] - 100) < 6  # noqa: E731
+
+    off = _find(frame, NIGHT)
+    assert not [c for c in off.candidates if c.accepted and near(c)]
+    assert off.noise is None and off.below_noise == 0
+
+    on = _find(frame, NIGHT_GATED)
+    accepted = [c for c in on.candidates if c.accepted]
+    assert len(accepted) == 1 and near(accepted[0])
+    assert accepted[0].metrics["peak_brightness"] == 220
+    assert on.below_noise > 0  # the noise blobs, counted
+    assert not on.truncated
+
+
+def test_noise_gate_off_changes_nothing():
+    frame = _with_point(_noisy_frame())
+    plain = _find(frame, NIGHT)
+    same = _find(frame, dataclasses.replace(NIGHT, noise_peak_sigmas=50.0, noise_dark_sigmas=9.0))
+    assert [(c.box, c.failed) for c in plain.candidates] == [
+        (c.box, c.failed) for c in same.candidates
+    ]
+
+
+def test_candidates_under_the_noise_floor_fail_the_sky_noise_gate_when_measured():
+    config = dataclasses.replace(NIGHT_GATED, measure_faint=True)
+    found = _find(_noisy_frame(), config)
+    assert found.below_noise == 0
+    assert found.candidates
+    assert all("sky_noise" in c.failed for c in found.candidates)
+
+
+def test_the_noise_floor_is_never_under_its_least_value():
+    from uapd.candidates import sky_noise
+
+    value = np.full((100, 200), 5, np.uint8)
+    space = np.full((100, 200), 255, np.uint8)
+    quiet = dataclasses.replace(CandidateConfig(), noise_gate=True)
+    assert sky_noise(value, space, quiet).peak_floor == 5 + 15.0 * 1.0
+    held = dataclasses.replace(quiet, noise_peak_min=80)
+    assert sky_noise(value, space, held).peak_floor == 80

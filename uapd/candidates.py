@@ -16,6 +16,17 @@ Ported from V1's ``detect_anomalies`` / ``analyze_object`` with these difference
   accepted. Candidates too faint to pass the contrast gate whatever their
   background are counted (``CandidateSet.faint``) rather than measured, unless
   ``measure_faint`` is set.
+* With ``noise_gate`` on, the sky's own noise is measured on every frame
+  (``sky_noise``) and two things follow it. "Dark" is whatever is no brighter than
+  the sky's usual pixel plus ``noise_dark_sigmas`` times its noise, when that is
+  more than ``dark_region_threshold``: on a noisy night-side sky a fixed threshold
+  leaves an object enclosed by dark only when the noise happens to close a loop
+  around it. A pixel is then part of an object only when it is brighter than that
+  as well as ``min_object_brightness``. And an object's brightest pixel must stand
+  ``noise_peak_sigmas`` times the noise above the sky's usual pixel (the ``sky_noise`` gate): noise
+  blobs are large enough and bright enough on average to pass the other gates,
+  but have no bright pixel. Candidates that cannot pass it are counted
+  (``CandidateSet.below_noise``), as the faint ones are.
 """
 
 from __future__ import annotations
@@ -45,6 +56,7 @@ GATE_MAX_BRIGHTNESS = "max_brightness"
 GATE_BG_BRIGHTNESS = "bg_brightness"
 GATE_CONTRAST = "contrast"
 GATE_TOP_EDGE = "top_edge"
+GATE_SKY_NOISE = "sky_noise"
 GATE_AVOID_BOX = "avoid_box"
 
 
@@ -58,6 +70,66 @@ class SearchArea:
 
     mask: np.ndarray  # uint8, 255 inside space
     bounds: tuple[int, int, int, int]  # x, y, w, h of the mask's bounding box
+
+
+@dataclass(frozen=True)
+class SkyNoise:
+    """The noise of the searched sky on one frame, and the two limits made from it."""
+
+    median: float  # the sky's usual pixel, to a part of a brightness step
+    sigma: float  # its spread: 1.4826 x the median distance from the median, at least 1
+    dark_threshold: int  # pixels no brighter than this were dark on this frame
+    peak_floor: float  # an object's brightest pixel had to reach this
+
+    def record(self) -> dict[str, float]:
+        return {
+            "median": round(self.median, 2),
+            "sigma": round(self.sigma, 2),
+            "dark_threshold": self.dark_threshold,
+            "peak_floor": round(self.peak_floor, 2),
+        }
+
+
+def sky_noise(value: np.ndarray, space: np.ndarray, config: CandidateConfig) -> SkyNoise:
+    """Measure the noise of ``value`` where ``space`` is set.
+
+    Median and median distance from it, so that neither an object nor a bright
+    edge that the space mask lets in moves the answer. Both come from the
+    histogram: numpy's median over a quarter of a million pixels is far slower.
+    """
+    counts = cv2.calcHist([value], [0], space, [256], [0, 256]).ravel().astype(np.float64)
+    if counts.sum() == 0:
+        median, sigma = 0.0, 1.0
+    else:
+        median = _histogram_median(counts)
+        distance = np.zeros(256, np.float64)
+        np.add.at(distance, np.abs(np.arange(256) - int(median)), counts)
+        # A clean sky has no spread at all; one brightness step is the least that counts.
+        sigma = max(1.4826 * _histogram_median(distance), 1.0)
+    dark = max(config.dark_region_threshold, median + config.noise_dark_sigmas * sigma)
+    dark = int(min(dark, 255))
+    return SkyNoise(
+        median=float(median),
+        sigma=float(sigma),
+        dark_threshold=dark,
+        # Never under noise_peak_min: on a quiet sky the noise alone sets a floor
+        # low enough for hot pixels to clear.
+        peak_floor=float(max(median + config.noise_peak_sigmas * sigma, config.noise_peak_min)),
+    )
+
+
+def _histogram_median(counts: np.ndarray) -> float:
+    """The median of whole-number values counted in ``counts``, to a part of a step.
+
+    Each value's pixels are spread evenly over its step, so the answer moves
+    smoothly from frame to frame: whole steps would move the peak floor by a
+    whole ``noise_peak_sigmas`` at a time.
+    """
+    half = counts.sum() / 2
+    reached = np.cumsum(counts)
+    at = int(np.searchsorted(reached, half))
+    before = reached[at - 1] if at else 0.0
+    return at - 0.5 + (half - before) / counts[at] if counts[at] else float(at)
 
 
 @dataclass(frozen=True)
@@ -76,11 +148,13 @@ class CandidateSet:
     candidates: list[Candidate]
     found: int  # objects found, before any were set aside
     faint: int = 0  # certain contrast rejects that were counted, not measured
+    below_noise: int = 0  # certain sky_noise rejects that were counted, not measured
+    noise: SkyNoise | None = None  # the sky's noise on this frame, when noise_gate is on
 
     @property
     def truncated(self) -> bool:
         """True when the max_candidates limit left some objects unmeasured."""
-        return self.found > len(self.candidates) + self.faint
+        return self.found > len(self.candidates) + self.faint + self.below_noise
 
 
 Outline = Sequence[tuple[float, float]]
@@ -136,18 +210,28 @@ def find_candidates(
     value = _max_channel(roi)
     space = area.mask[ry : ry + rh, rx : rx + rw]
 
-    search = _search_mask(value, space, config)
+    noise = sky_noise(value, space, config) if config.noise_gate else None
+    dark_threshold = noise.dark_threshold if noise else config.dark_region_threshold
+    peak_floor = noise.peak_floor if noise else None
+
+    search = _search_mask(value, space, config, dark_threshold)
     contours, _ = cv2.findContours(search, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     found = len(contours)
     faint = 0
+    below_noise = 0
     if not config.measure_faint:
         # Contrast is object mean minus background, so it cannot exceed the brightest
         # pixel in the object's box. Below min_contrast the contrast gate must fail.
         kept = []
         for contour in contours:
             x, y, w, h = cv2.boundingRect(contour)
-            if value[y : y + h, x : x + w].max() < config.min_contrast:
+            brightest = value[y : y + h, x : x + w].max()
+            if brightest < config.min_contrast:
                 faint += 1
+            elif peak_floor is not None and brightest < peak_floor:
+                # No pixel of the object's box reaches the floor, so none of the
+                # object does: the sky_noise gate must fail.
+                below_noise += 1
             else:
                 kept.append(contour)
         contours = kept
@@ -155,12 +239,14 @@ def find_candidates(
         contours = sorted(contours, key=_bbox_area, reverse=True)[: config.max_candidates]
 
     candidates = [
-        _measure(contour, value, (rx, ry), config, region_boxes, avoid_boxes)
+        _measure(contour, value, (rx, ry), config, region_boxes, avoid_boxes, peak_floor)
         for contour in contours
     ]
     # Stable order, independent of how OpenCV walked the mask.
     candidates.sort(key=lambda c: (c.box[1], c.box[0], c.box[3], c.box[2]))
-    return CandidateSet(candidates=candidates, found=found, faint=faint)
+    return CandidateSet(
+        candidates=candidates, found=found, faint=faint, below_noise=below_noise, noise=noise
+    )
 
 
 def _max_channel(image: np.ndarray) -> np.ndarray:
@@ -174,11 +260,17 @@ def _max_channel(image: np.ndarray) -> np.ndarray:
     return value
 
 
-def _search_mask(value: np.ndarray, space: np.ndarray, config: CandidateConfig) -> np.ndarray:
-    """Bright pixels that lie inside an outline of dark space (V1's hybrid mask)."""
+def _search_mask(
+    value: np.ndarray, space: np.ndarray, config: CandidateConfig, dark_threshold: int
+) -> np.ndarray:
+    """Bright pixels that lie inside an outline of dark space (V1's hybrid mask).
+
+    ``dark_threshold`` is ``config.dark_region_threshold``, or the frame's own
+    when the noise gate is on.
+    """
     kernel = np.ones((config.morph_kernel_size, config.morph_kernel_size), np.uint8)
 
-    _, dark = cv2.threshold(value, config.dark_region_threshold, 255, cv2.THRESH_BINARY_INV)
+    _, dark = cv2.threshold(value, dark_threshold, 255, cv2.THRESH_BINARY_INV)
     dark = cv2.morphologyEx(dark, cv2.MORPH_OPEN, kernel)
     dark = cv2.bitwise_and(dark, space)
 
@@ -188,7 +280,11 @@ def _search_mask(value: np.ndarray, space: np.ndarray, config: CandidateConfig) 
     enclosed = np.zeros_like(space)
     cv2.drawContours(enclosed, outlines, -1, 255, -1)
 
-    _, bright = cv2.threshold(value, config.min_object_brightness, 255, cv2.THRESH_BINARY)
+    # Where the frame's own dark threshold is above min_object_brightness, pixels
+    # between the two are sky: counted as bright they would join an object to the
+    # noise beside it.
+    bright_above = max(config.min_object_brightness, dark_threshold)
+    _, bright = cv2.threshold(value, bright_above, 255, cv2.THRESH_BINARY)
     bright = cv2.dilate(bright, kernel)
     return cv2.bitwise_and(bright, enclosed)
 
@@ -205,6 +301,7 @@ def _measure(
     config: CandidateConfig,
     region_boxes: Mapping[str, Sequence[Box]],
     avoid_boxes: Sequence[Box],
+    peak_floor: float | None = None,
 ) -> Candidate:
     x, y, w, h = cv2.boundingRect(contour)
 
@@ -265,6 +362,8 @@ def _measure(
         failed.append(GATE_CONTRAST)
     if gy < config.top_margin:
         failed.append(GATE_TOP_EDGE)
+    if peak_floor is not None and peak_brightness < peak_floor:
+        failed.append(GATE_SKY_NOISE)
 
     filtered = {"lf": config.filter_lf, "iss": config.filter_iss, "panel": config.filter_panel}
     for label in CONTEXT_LABELS:

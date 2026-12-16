@@ -1,6 +1,6 @@
 # ISS UAP Detector
 
-## V2.0 (in progress, branch `v2.0`)
+## V2.0 (in progress, on `main`)
 
 V2 rebuilds the detector as a self-improving system: detections become reviewable events, reviews become a labelled stockpile of prosaic look-alikes, and retrained filters are promoted only when they pass an evaluation gate. The plan is in [docs/V2_PLAN.md](docs/V2_PLAN.md).
 
@@ -50,7 +50,7 @@ Zoomed in four times on the dot:
 
 ## V1 (SpaceObjectDetector 1.1)
 
-The V1 application now lives in `legacy/`, with the July 2026 fixes applied (objects down to about 5 px are no longer discarded, the lens-flare guard works, saved metrics match what gated the detection). The unpatched original is on the `dev` branch. Run it from the repo root:
+The V1 application now lives in `legacy/`, with the July 2026 fixes applied (objects down to about 5 px are no longer discarded, the lens-flare guard works, saved metrics match what gated the detection). The unpatched original is on the `legacy-v1` branch (tag `v1.0`), which is `main` as it was before V2 took its place on 15 December 2026. Run it from the repo root:
 
 ```bash
 pip install -r legacy/requirements.txt

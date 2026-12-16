@@ -1,6 +1,7 @@
 """Synthetic objects: drawing, hiding behind what is not sky, planting and scoring."""
 
 import json
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -155,3 +156,31 @@ def test_objects_written_by_hand_are_read_with_a_plain_look_for_what_is_left_out
     path.write_text(json.dumps([entry]))  # no peak
     with pytest.raises(synth.SynthError, match="object 1"):
         synth.objects_from_file(path)
+
+
+def test_a_clip_can_be_planted_only_where_a_detector_searches(tmp_path):
+    import shutil
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg is needed to write a clip")
+    source = tmp_path / "night.mp4"
+    writer = cv2.VideoWriter(str(source), cv2.VideoWriter_fourcc(*"mp4v"), 30, (320, 240))
+    for _ in range(40):
+        writer.write(np.zeros((240, 320, 3), np.uint8))  # dark everywhere
+    writer.release()
+
+    def searched(frame, index):
+        mask = np.zeros(frame.shape[:2], np.uint8)
+        mask[:100] = 255  # the detector searches the top of the picture only
+        return mask
+
+    done = synth.plant_clip(
+        source, tmp_path / "out.mp4", count=8, seed=3, searched=searched, searched_by="a test"
+    )
+    truth = json.loads(Path(done["truth"]).read_text())
+    assert truth["sky_searched_by"] == "a test"
+    assert all(obj["y"] < 100 for obj in truth["objects"])
+    anywhere = synth.plant_clip(source, tmp_path / "plain.mp4", count=8, seed=3)
+    plain = json.loads(Path(anywhere["truth"]).read_text())
+    assert "sky_searched_by" not in plain
+    assert any(obj["y"] >= 100 for obj in plain["objects"])

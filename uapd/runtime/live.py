@@ -42,6 +42,14 @@ PACING_RESET_SECONDS = 0.5
 # Frames between looks at the thresholds files (uapd.regions.thresholds): the Detect
 # page's sliders reach a running detector within this many frames.
 THRESHOLDS_CHECK_FRAMES = 10
+# The last of the tests T steps through: the legacy test frames.
+TEST_FRAMES = "the test frames"
+
+
+def next_test_index(now: int | None, tests: int) -> int:
+    """Which test T starts: the first when none is running, else the one after
+    the one running, and after the last the first again."""
+    return 0 if now is None else (now + 1) % tests
 # Key in the legacy results' metadata for region outlines: (label, score, points).
 REGION_OUTLINES = "region_outlines"
 # Outlined classes drawn as a see-through fill with no line round them. Where two
@@ -384,29 +392,60 @@ def run_live(
             self.events: EventLog | None = None
             self._frame_due: float | None = None  # when the next frame should be processed
             self._test_clip: cv2.VideoCapture | None = None
-            self._after_test_clip = False
+            self._test_index: int | None = None  # which test is running
             self._in_test_frames = False
 
-        def start_test_injection(self, *args: Any, **kwargs: Any) -> None:
-            """T: play the test clip, then the test frames; T again stops the clip."""
-            if self._after_test_clip:  # the clip has just played: on to the frames
-                super().start_test_injection(*args, **kwargs)
+        def _tests(self) -> list[str]:
+            """The tests T steps through: the clips that are there, then the frames."""
+            source = config.source
+            clips = (source.test_clip, source.test_clip_quiet, source.test_clip_noisy)
+            return [c for c in clips if c and Path(c).is_file()] + [TEST_FRAMES]
+
+        def _start_test(self, index: int) -> None:
+            """Start test ``index`` of the list; one that cannot be opened is passed over."""
+            tests = self._tests()
+            while index < len(tests) - 1:
+                capture = cv2.VideoCapture(tests[index])
+                if capture.isOpened():
+                    self._test_clip, self._test_index = capture, index
+                    self.detector.refresh_next = True
+                    self._note_test_clip(tests[index])
+                    print(
+                        f"\nTest {index + 1} of {len(tests)}: playing {tests[index]} "
+                        "(T: next test, Enter: back to the feed)"
+                    )
+                    return
+                print(f"\nCould not open the test clip {tests[index]}")
+                index += 1
+            self._test_index = len(tests) - 1
+            print(f"\nTest {len(tests)} of {len(tests)}: the test frames (T: first test again)")
+            self.start_test_injection()
+
+        def next_test(self) -> None:
+            """T: start the first test, or during a test go on to the next one
+            (after the test frames, the first again)."""
+            if self._holding:
+                print("\nA test frame is being held: untick the box in the panel first")
                 return
+            index = next_test_index(self._test_index, len(self._tests()))
+            self._leave_test()
+            self._start_test(index)
+
+        def stop_tests(self) -> None:
+            """Enter: leave the tests and go back to the main feed."""
+            if self._holding or self._test_index is None:
+                return
+            self._leave_test()
+            print("\nLeft the tests, returning to main feed")
+
+        def _leave_test(self) -> None:
+            """End whatever test is running, clip or frames."""
             if self._test_clip is not None:
                 self._end_test_clip()
-                print("\nStopped the test clip, returning to main feed")
-                return
-            clip = Path(config.source.test_clip) if config.source.test_clip else None
-            if clip is not None and clip.is_file():
-                capture = cv2.VideoCapture(str(clip))
-                if capture.isOpened():
-                    self._test_clip = capture
-                    self.detector.refresh_next = True
-                    self._note_test_clip(str(clip))
-                    print(f"\nPlaying test clip {clip} (T stops it)")
-                    return
-                print(f"\nCould not open the test clip {clip}")
-            super().start_test_injection(*args, **kwargs)
+            if self.inject_test_frames > 0:
+                self.inject_test_frames = 0
+                self.current_test_image = 0
+            self._test_index = None
 
         def _end_test_clip(self) -> None:
             self._test_clip.release()
@@ -466,13 +505,11 @@ def run_live(
                 # searched and shown exactly as the feed would be. It is not recorded.
                 clip_frame = self._test_clip_frame(frame)
                 if clip_frame is None:
+                    # A clip that has played through gives way to the next test.
+                    index = self._test_index
                     self._end_test_clip()
                     print("\nTest clip finished")
-                    self._after_test_clip = True
-                    try:
-                        self.start_test_injection()
-                    finally:
-                        self._after_test_clip = False
+                    self._start_test(index + 1)
                 else:
                     frame = clip_frame
             testing = self._test_clip is not None or self._holding
@@ -488,6 +525,8 @@ def run_live(
             # Test frames, like the clip and the held frame, are named in the event
             # data, and nothing found in any of them starts or feeds a capture.
             frames = self.inject_test_frames > 0 and not testing
+            if self._test_index is not None and not testing and not frames:
+                self._test_index = None  # the test frames have run out: the feed again
             if frames != self._in_test_frames:
                 self._in_test_frames = frames
                 if frames or not testing:
@@ -519,6 +558,8 @@ def run_live(
             recording = bool(self.video.recording)
             if recording and not self._was_recording:
                 self._capture_started = (self.video.current_video_number, self._frames)
+                if self._sweep is not None and self._sweep[0] == self.video.current_video_number:
+                    self._sweep = None  # the deleted capture's number is in use again
                 testing = self._test_clip is not None or self._holding
                 if self.raw is not None and not testing and not self._raw_off:
                     self.raw.start(self.video.current_video_number)
@@ -550,6 +591,10 @@ def run_live(
                 self.raw.discard(number)
             delete_capture(SOD_Constants.VIDEO_SAVE_DIR, SOD_Constants.JPG_SAVE_DIR, number)
             self._sweep = (number, self._frames)
+            # The next capture takes this number, so the numbers stay in order.
+            release = getattr(self.video, "release_video_number", None)
+            if release is not None:
+                release(number)
             age = (self._frames - started) / self.fps
             print(f"\nNo feed: deleted capture {number:05d}, which started {age:.1f} s before")
 

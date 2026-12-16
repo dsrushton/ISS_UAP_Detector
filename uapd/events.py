@@ -191,6 +191,10 @@ def _frame_record(result: FrameResult, count: int) -> dict[str, Any] | None:
         record["ended_tracks"] = [dataclasses.asdict(t) for t in result.ended_tracks]
     if result.faint:
         record["faint"] = result.faint
+    if "sky_noise" in result.notes:  # the noise gate's values for this frame
+        record["sky_noise"] = result.notes["sky_noise"]
+    if "fixed_pixels" in result.notes:  # how many pixels the fixed-spot gate held
+        record["fixed_pixels"] = result.notes["fixed_pixels"]
     return record
 
 

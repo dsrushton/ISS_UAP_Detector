@@ -32,8 +32,15 @@ from typing import Any
 import cv2
 import numpy as np
 
-from uapd.candidates import Box, SearchArea, build_search_area, find_candidates
+from uapd.candidates import (
+    Box,
+    SearchArea,
+    _max_channel,
+    build_search_area,
+    find_candidates,
+)
 from uapd.config import Config
+from uapd.fixedspots import GATE_FIXED_SPOT, FixedSpots
 from uapd.framestate import frame_state
 from uapd.pipeline import (
     STATE_OK,
@@ -55,6 +62,9 @@ from uapd.tracking import Tracker
 # Regions whose outline is taken out of the space mask: a space outline is an
 # outer edge only, and can enclose part of the station or the Earth's limb.
 NOT_SPACE = ("earth", "iss")
+# Region settings that can be changed on a running detector, with the candidate
+# settings (``CorePipeline.set_candidates``).
+REGION_SETTINGS = ("darkness_area_threshold",)
 
 
 class CorePipeline:
@@ -81,6 +91,7 @@ class CorePipeline:
         if hasattr(region_model, "timings"):  # two models used as one
             region_model.timings = self.timings
         self._tracker = Tracker(config.tracking)
+        self._fixed = FixedSpots()
         self._frames_seen = 0
         self._area_regions: list | None = None  # the regions the search area was built from
         self._small: np.ndarray | None = None  # the frame before, small and grey
@@ -114,6 +125,10 @@ class CorePipeline:
     def set_candidates(self, changes: dict[str, Any]) -> dict[str, Any]:
         """Change candidate settings (``CandidateConfig`` fields) from the next frame on.
 
+        ``darkness_area_threshold`` of the region settings can be changed the same
+        way: the share of the frame a total-darkness region must cover to stop
+        the search (1.0 or more: it never does).
+
         Returns the changes as stored. The config is replaced, not edited, so
         ``describe`` and the fingerprint follow. It is for trying settings on a
         running detector; whoever calls it records the change (``uapd.events``).
@@ -121,14 +136,24 @@ class CorePipeline:
         fields = {f.name: f.type for f in dataclasses.fields(self.config.candidates)}
         stored: dict[str, Any] = {}
         for name, value in changes.items():
-            if name not in fields:
+            if name in REGION_SETTINGS:
+                now = getattr(self.config.regions, name)
+            elif name in fields:
+                now = getattr(self.config.candidates, name)
+            else:
                 raise PipelineError(f"no candidate setting called {name}")
-            now = getattr(self.config.candidates, name)
             stored[name] = type(now)(value)
         if stored.get("morph_kernel_size", 1) < 1:
             raise PipelineError("morph_kernel_size must be at least 1")
-        candidates = dataclasses.replace(self.config.candidates, **stored)
-        self.config = dataclasses.replace(self.config, candidates=candidates)
+        if stored.get("darkness_area_threshold", 0.0) < 0:
+            raise PipelineError("darkness_area_threshold must not be negative")
+        of_regions = {k: v for k, v in stored.items() if k in REGION_SETTINGS}
+        of_candidates = {k: v for k, v in stored.items() if k not in REGION_SETTINGS}
+        self.config = dataclasses.replace(
+            self.config,
+            candidates=dataclasses.replace(self.config.candidates, **of_candidates),
+            regions=dataclasses.replace(self.config.regions, **of_regions),
+        )
         return stored
 
     def thresholds(self) -> dict[str, float]:
@@ -210,9 +235,33 @@ class CorePipeline:
                 self.avoid_boxes if avoid_boxes is None else avoid_boxes,
             )
             self.timings.add(SEARCH, time.perf_counter() - searching)
+            settings = self.config.candidates
+            # The memory of fixed pixels learns from the sky of every searched
+            # frame that is due; it rejects only when its gate is on.
+            self._fixed.learn(_max_channel(cropped), self.search_area.mask, count, settings)
+            if settings.fixed_gate:
+                notes["fixed_pixels"] = self._fixed.count()
             for candidate in found.candidates:
-                if candidate.accepted:
-                    accepted.append(Detection(box=candidate.box, metrics=candidate.metrics))
+                fixed = (
+                    self._fixed.check(candidate.box)
+                    if candidate.accepted and settings.fixed_gate
+                    else None
+                )
+                if fixed is not None:
+                    result.rejected.append(
+                        Rejected(
+                            box=candidate.box,
+                            gates=(GATE_FIXED_SPOT,),
+                            metrics={**candidate.metrics, "fixed_spot": fixed},
+                        )
+                    )
+                elif candidate.accepted:
+                    metrics = candidate.metrics
+                    if settings.fixed_gate:
+                        # How near to fixed it was: the share the gate compared.
+                        share = round(self._fixed.share(candidate.box), 3)
+                        metrics = {**metrics, "fixed_share": share}
+                    accepted.append(Detection(box=candidate.box, metrics=metrics))
                 else:
                     result.rejected.append(
                         Rejected(
@@ -220,6 +269,9 @@ class CorePipeline:
                         )
                     )
             result.faint = found.faint
+            if found.noise is not None:
+                # The values this frame's dark threshold and sky_noise gate used.
+                notes["sky_noise"] = {**found.noise.record(), "below": found.below_noise}
             if found.truncated:
                 notes["candidates_found"] = found.found
                 notes["candidates_measured"] = len(found.candidates)

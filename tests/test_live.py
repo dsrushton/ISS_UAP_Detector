@@ -206,6 +206,32 @@ def test_settings_from_the_panel_are_used_from_the_next_frame(detector, capsys):
     assert told == [{"min_dimension": 2, "min_area": 4}]
 
 
+def test_the_share_of_darkness_that_stops_detection_can_be_changed(detector):
+    detector.settings.put({"darkness_area_threshold": 0.1})
+    detector.process_frame(feed(), crop_left=LEFT, crop_right=RIGHT)
+    assert detector.pipeline.config.regions.darkness_area_threshold == 0.1
+    assert detector.settings_made["darkness_area_threshold"] == 0.1
+
+
+def test_the_panels_darkness_fields_stand_for_a_share_of_the_picture():
+    from uapd.framestate import frame_state
+    from uapd.pipeline import STATE_DARK, STATE_OK, Region
+    from uapd.runtime.panel import darkness_fields, darkness_threshold
+
+    assert darkness_threshold(True, 40) == 0.4
+    assert darkness_fields(0.4) == (True, 40)
+    assert darkness_fields(darkness_threshold(False, 25))[0] is False
+    # Unticked, a total-darkness region over the whole picture stops nothing.
+    regions = [
+        Region(label="td", score=0.9, box=(0, 0, 200, 100)),
+        Region(label="space", score=0.9, box=(0, 0, 200, 100)),
+    ]
+    off = dataclasses.replace(CONFIG.regions, darkness_area_threshold=darkness_threshold(False, 5))
+    low = dataclasses.replace(CONFIG.regions, darkness_area_threshold=darkness_threshold(True, 5))
+    assert frame_state(regions, (100, 200), off)[0] == STATE_OK
+    assert frame_state(regions, (100, 200), low)[0] == STATE_DARK
+
+
 def test_a_held_test_frame_runs_the_region_model_only_when_asked(detector):
     cropped = feed()[:, LEFT : 1280 - RIGHT]
     detector.holding_still = detector.refresh_next = True
@@ -213,6 +239,40 @@ def test_a_held_test_frame_runs_the_region_model_only_when_asked(detector):
     calls = detector.pipeline.region_model.calls
     detector.process_frame(cropped, is_test_frame=True)
     assert detector.pipeline.region_model.calls == calls
+
+
+def test_t_goes_to_the_next_test_and_after_the_last_to_the_first():
+    from uapd.runtime.live import next_test_index
+
+    assert next_test_index(None, 4) == 0  # none running: the first
+    assert [next_test_index(i, 4) for i in range(4)] == [1, 2, 3, 0]
+    assert next_test_index(0, 1) == 0  # only the test frames
+
+
+def test_the_legacy_keys_step_through_the_test_frames_and_enter_leaves(monkeypatch):
+    import sys
+
+    from uapd.pipelines.legacy_v1 import DEFAULT_LEGACY_DIR
+
+    if str(DEFAULT_LEGACY_DIR) not in sys.path:
+        sys.path.insert(0, str(DEFAULT_LEGACY_DIR))
+    try:
+        import SOD_Main
+    except ImportError:
+        pytest.skip("the legacy app's packages are not installed")
+    app = SOD_Main.SpaceObjectDetectionSystem.__new__(SOD_Main.SpaceObjectDetectionSystem)
+    app.test_images = [object(), object(), object()]
+    app.inject_test_frames, app.current_test_image, app.fps = 0, 0, 60
+    app.next_test()
+    assert (app.inject_test_frames, app.current_test_image) == (60, 0)
+    app.inject_test_frames = 17  # part of the way through the first
+    app.next_test()
+    assert (app.inject_test_frames, app.current_test_image) == (60, 1)
+    app.next_test()
+    app.next_test()
+    assert app.current_test_image == 0  # after the last, the first again
+    app.stop_tests()
+    assert app.inject_test_frames == 0
 
 
 def test_the_panel_sends_only_what_changed():
@@ -240,12 +300,13 @@ def test_a_capture_that_started_on_the_no_feed_card_is_deleted(tmp_path):
     stills.mkdir()
     for name in ("00007.avi", "00008.avi"):
         (videos / name).write_bytes(b"x")
-    for name in ("00007-a.jpg", "00007-b.jpg", "00008-a.jpg", "00070-a.jpg"):
+    # Stills are numbered (00007-1.jpg); those of older captures are lettered.
+    for name in ("00007-1.jpg", "00007-b.jpg", "00008-1.jpg", "00070-a.jpg"):
         (stills / name).write_bytes(b"x")
     gone = delete_capture(videos, stills, 7)
-    assert sorted(p.name for p in gone) == ["00007-a.jpg", "00007-b.jpg", "00007.avi"]
+    assert sorted(p.name for p in gone) == ["00007-1.jpg", "00007-b.jpg", "00007.avi"]
     assert sorted(p.name for p in videos.iterdir()) == ["00008.avi"]
-    assert sorted(p.name for p in stills.iterdir()) == ["00008-a.jpg", "00070-a.jpg"]
+    assert sorted(p.name for p in stills.iterdir()) == ["00008-1.jpg", "00070-a.jpg"]
     assert delete_capture(videos, stills, 7) == []
 
 

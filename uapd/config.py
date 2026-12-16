@@ -30,6 +30,12 @@ class SourceConfig:
     # Played through the live detector when T is pressed, before the test frames:
     # a full-frame clip, like the feed. Skipped when the file is not there.
     test_clip: str = "footage/synth/test_drift.mp4"
+    # Two more tests after it, of the feed's own noise with nothing planted (cut
+    # from raw clips of captures): a quiet night sky where the camera's hot pixels
+    # show (capture 01256 of 14 December 2026), and a noisy one that also has the
+    # object of captures 00367 and 00368 (13 December), which should be found.
+    test_clip_quiet: str = "footage/synth/test_noise_quiet.mp4"
+    test_clip_noisy: str = "footage/synth/test_noise_noisy.mp4"
 
 
 @dataclass(frozen=True)
@@ -106,6 +112,37 @@ class CandidateConfig:
     # above the brightness threshold), so they are counted per frame, not measured.
     # Set to true to measure and record each one.
     measure_faint: bool = False
+    # The sky-noise gate (uapd.candidates.sky_noise). Off, nothing below is used.
+    # On, each frame's sky is measured: its usual pixel (median) and its noise
+    # (sigma). An object's brightest pixel must then be noise_peak_sigmas x sigma
+    # above the median, and "dark" becomes the median plus noise_dark_sigmas x sigma
+    # where that is more than dark_region_threshold. The two values are from the
+    # captures of 13 December 2026 (00368 and its neighbours: a point of peak
+    # 140-240 on a night-side sky of median 10, sigma 8). At 12 the point was
+    # tracked but so were fixed dim points of that camera view (peak about 80,
+    # flickering past the floor); at 15 they were not. Not through the gate.
+    noise_gate: bool = False
+    noise_peak_sigmas: float = 15.0
+    noise_dark_sigmas: float = 1.0
+    # The least the sky-noise gate's floor can be, whatever the noise. On the quiet
+    # night sky of 14 December 2026 (noise about 2) the floor fell to 36 and the
+    # camera's hot pixels (40-70) cleared it. 0: the noise alone decides.
+    noise_peak_min: int = 0
+    # The fixed-spot gate (uapd.fixedspots). Off, nothing is rejected by it. On,
+    # a candidate that touches a fixed pixel is rejected. Every fixed_every frames
+    # each pixel of the searched sky more than fixed_excess above the 15 px around
+    # it (and more than fixed_excess_sigmas x the sky's noise) is marked; a pixel
+    # marked in fixed_share of the looks, weighted towards
+    # the last fixed_frames frames (half a minute of the live feed), is fixed, with the
+    # fixed_radius px around it. From the captures of the night of 13-14 December
+    # 2026, nearly all of them the camera's hot pixels. Not through the gate.
+    fixed_gate: bool = False
+    fixed_excess: int = 8
+    fixed_excess_sigmas: float = 2.0
+    fixed_every: int = 30
+    fixed_frames: int = 1800
+    fixed_share: float = 0.3
+    fixed_radius: int = 2
     filter_iss: bool = False
     filter_panel: bool = True
     filter_lf: bool = True

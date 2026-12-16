@@ -8,6 +8,7 @@ import subprocess
 import cv2
 import numpy as np
 import time
+import datetime
 import threading
 import queue
 import signal
@@ -36,6 +37,27 @@ except ImportError:
     STREAM_CYCLE_SECONDS = 11 * 3600 + 55 * 60  # 11h 55m in seconds
     RESTART_DELAY_SECONDS = 120  # Seconds to wait after stopping before restarting
     CYCLING_CONFIG_LOADED = False
+
+# The broadcast stops at 11:59 and starts again at 12:00, morning and night (the
+# computer's own clock), so no broadcast reaches YouTube's 12 hours and each one
+# covers a known half of the day. Detection carries on through the minute off.
+# STREAM_CYCLE_SECONDS and RESTART_DELAY_SECONDS of youtube_config are no longer
+# used; ENABLE_STREAM_CYCLING still turns the whole thing on and off.
+STREAM_STOP_TIMES = ((11, 59), (23, 59))
+STREAM_RESUME_TIMES = ((0, 0), (12, 0))
+
+
+def seconds_until(times, now=None) -> float:
+    """Seconds from ``now`` to the next of ``times`` ((hour, minute) of the day)."""
+    now = now or datetime.datetime.now()
+    waits = []
+    for hour, minute in times:
+        at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if at <= now:
+            at += datetime.timedelta(days=1)
+        waits.append((at - now).total_seconds())
+    return min(waits)
+
 
 class StreamManager:
     """Manages streaming video to YouTube."""
@@ -70,6 +92,9 @@ class StreamManager:
         self.auto_restart = ENABLE_STREAM_CYCLING
         self.stream_cycle_timer = None
         self.cycle_count = 0
+        # Set when the stream is stopped by hand, so a broadcast waiting for
+        # 12:00 is not started after all.
+        self._resume_cancelled = threading.Event()
         
         # Initialize YouTube API Manager
         self.youtube_api = YouTubeAPIManager()
@@ -90,9 +115,7 @@ class StreamManager:
         
         print(f"StreamManager initialized with frame size: {frame_width}x{frame_height}, target FPS: {self.target_fps}")
         if self.auto_restart:
-            hours = STREAM_CYCLE_SECONDS // 3600
-            minutes = (STREAM_CYCLE_SECONDS % 3600) // 60
-            print(f"Auto-restart streaming: Enabled (will cycle every {hours}h {minutes}m)")
+            print("Auto-restart streaming: Enabled (stops at 11:59, starts again at 12:00, am and pm)")
         else:
             print("Auto-restart streaming: Disabled")
             
@@ -108,7 +131,7 @@ class StreamManager:
         self.logger = logger
     
     def _start_cycle_timer(self) -> None:
-        """Start a timer to cycle the stream after the specified duration."""
+        """Start a timer that stops the stream at the next 11:59 (am or pm)."""
         if not self.auto_restart:
             return
             
@@ -116,16 +139,17 @@ class StreamManager:
             # Cancel any existing timer
             self.stream_cycle_timer.cancel()
             
-        # Create a new timer for STREAM_CYCLE_SECONDS
-        self.stream_cycle_timer = threading.Timer(STREAM_CYCLE_SECONDS, self._cycle_stream)
+        self._resume_cancelled.clear()
+        wait = seconds_until(STREAM_STOP_TIMES)
+        self.stream_cycle_timer = threading.Timer(wait, self._cycle_stream)
         self.stream_cycle_timer.daemon = False  # Make it non-daemon so it survives main thread exit
         self.stream_cycle_timer.start()
         
         # Calculate the cycle end time
         cycle_end_time = time.strftime('%Y-%m-%d %H:%M:%S', 
-                                       time.localtime(time.time() + STREAM_CYCLE_SECONDS))
+                                       time.localtime(time.time() + wait))
         
-        print(f"Stream cycle timer started. Stream will restart at {cycle_end_time}")
+        print(f"Stream cycle timer started. Stream will stop at {cycle_end_time} and start again a minute later")
         
         # Add periodic status check
         def check_timer_status():
@@ -159,7 +183,7 @@ class StreamManager:
             return
             
         self.cycle_count += 1
-        print(f"\n*** CYCLING STREAM #{self.cycle_count} (duration limit reached) ***")
+        print(f"\n*** CYCLING STREAM #{self.cycle_count} (11:59: stopping until 12:00) ***")
         
         try:
             # Save the current frames queue for restart
@@ -190,9 +214,15 @@ class StreamManager:
                 if self.ffmpeg_process:
                     self.ffmpeg_process.kill()
             
-            # Wait for the old stream to fully end
-            print(f"Waiting {RESTART_DELAY_SECONDS} seconds for old stream to end...")
-            time.sleep(RESTART_DELAY_SECONDS)
+            # Off the air until 12:00. Stopping by hand meanwhile calls it off.
+            wait = seconds_until(STREAM_RESUME_TIMES)
+            print(f"Waiting {wait:.0f} seconds, until 12:00, to start the next broadcast...")
+            if self._resume_cancelled.wait(wait):
+                print("Stream was stopped by hand; not starting the next broadcast")
+                return
+            if self.is_streaming:
+                print("Stream was started by hand meanwhile; leaving it as it is")
+                return
             
             # Start the new stream with the new broadcast
             print("Starting new stream with new broadcast...")
@@ -500,6 +530,7 @@ class StreamManager:
     
     def stop_streaming(self) -> bool:
         """Stop the active stream."""
+        self._resume_cancelled.set()
         # Cancel cycle timer if it exists
         if self.stream_cycle_timer:
             self.stream_cycle_timer.cancel()

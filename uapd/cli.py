@@ -8,6 +8,7 @@ import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from uapd.config import Config, ConfigError
 from uapd.eval.headless import FRAME_MODES, dumps_report, run_eval, write_report
@@ -250,6 +251,12 @@ def build_parser() -> argparse.ArgumentParser:
     sy.add_argument("--seed", type=int, default=1, help="makes the same objects again")
     sy.add_argument("--max-frames", type=int, help="clip: use only this many frames")
     sy.add_argument("--start-frame", type=int, default=0, help="clip: start this far in")
+    sy.add_argument(
+        "--weights",
+        help="clip: plant only in the sky this region model has the detector search "
+        "(on night footage dark Earth and station are otherwise taken for sky)",
+    )
+    sy.add_argument("--second-weights", help="clip: the second region model, as for 'uapd run'")
 
     tu = sub.add_parser(
         "tune",
@@ -332,6 +339,43 @@ def _cmd_tune(args: argparse.Namespace) -> int:
     return 0
 
 
+def _searched_sky(weights: str, second_weights: str | None):
+    """For the planter: the sky a detector with these region models searches.
+
+    Returns a function from a full frame and its index to a mask of the frame,
+    what to record about it, and the model to close afterwards. The regions are
+    found again every ``regions.cycle_frames`` frames, as the detector does.
+    """
+    import numpy as np
+
+    from uapd.candidates import build_search_area
+    from uapd.pipelines.core import NOT_SPACE, build_core_pipeline
+
+    config = Config()
+    pipeline = build_core_pipeline(weights, config, second_weights=second_weights)
+    model, crop, every = pipeline.region_model, config.frame, config.regions.cycle_frames
+    kept: dict[str, Any] = {"at": None, "mask": None}
+
+    def searched(frame: np.ndarray, index: int) -> np.ndarray:
+        due = kept["at"] is None or not 0 <= index - kept["at"] < every
+        if due or kept["mask"].shape != frame.shape[:2]:
+            cropped = frame[:, crop.crop_left : frame.shape[1] - crop.crop_right]
+            regions = model.detect(np.ascontiguousarray(cropped))
+            space = [r for r in regions if r.label == "space"]
+            area = build_search_area(
+                cropped.shape[:2],
+                [r.box for r in space if not r.outline],
+                [r.outline for r in space if r.outline],
+                [r.outline for r in regions if r.label in NOT_SPACE and r.outline],
+            )
+            mask = np.zeros(frame.shape[:2], np.uint8)
+            mask[:, crop.crop_left : frame.shape[1] - crop.crop_right] = area.mask
+            kept["at"], kept["mask"] = index, mask
+        return kept["mask"]
+
+    return searched, {"region_model": model.describe(), "every_frames": every}, pipeline
+
+
 def _cmd_synth(args: argparse.Namespace) -> int:
     from uapd import synth
 
@@ -353,6 +397,9 @@ def _cmd_synth(args: argparse.Namespace) -> int:
     if not args.out:
         raise ValueError("--out is needed: where to write the planted " + args.what)
     if args.what == "clip":
+        searched, searched_by, model = None, None, None
+        if args.weights:
+            searched, searched_by, model = _searched_sky(args.weights, args.second_weights)
         done = synth.plant_clip(
             args.source,
             args.out,
@@ -362,7 +409,11 @@ def _cmd_synth(args: argparse.Namespace) -> int:
             first_frame=args.start_frame,
             crop=(Config().frame.crop_left, Config().frame.crop_right),
             objects=synth.objects_from_file(args.objects_file) if args.objects_file else None,
+            searched=searched,
+            searched_by=searched_by,
         )
+        if model is not None:
+            model.close()
         print(
             f"Planted {done['objects']} objects in {done['frames']} frames: {done['clip']}\n"
             f"Truth: {done['truth']}"

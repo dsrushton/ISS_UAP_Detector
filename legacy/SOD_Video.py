@@ -170,11 +170,33 @@ class VideoManager:
         self.last_detection_time = 0
         
     def _init_video_number(self) -> int:
-        """Find the next available video number by checking AVI directory once at startup."""
-        i = 0
-        while os.path.exists(os.path.join(VIDEO_SAVE_DIR, f"{i:05d}.avi")):
-            i += 1
-        return i
+        """One more than the highest numbered AVI there is, checked once at startup.
+
+        Not the first unused number: captures get deleted (a false one, one that
+        started on the no-feed card), and a run that began in such a gap went on
+        counting into the numbers after it and wrote over those captures.
+        """
+        highest = -1
+        if os.path.isdir(VIDEO_SAVE_DIR):
+            for name in os.listdir(VIDEO_SAVE_DIR):
+                stem, ext = os.path.splitext(name)
+                if ext == ".avi" and stem.isdigit():
+                    highest = max(highest, int(stem))
+        return highest + 1
+
+    def release_video_number(self, number: int) -> bool:
+        """Give back the number of a capture that was deleted, so the next capture
+        takes it and the numbers stay in order with no gap.
+
+        Only the latest number can go back, and only once its recording is gone:
+        an earlier one has captures after it. True when it was given back.
+        """
+        if number != self.next_video_number - 1 or self.recording:
+            return False
+        if os.path.exists(os.path.join(VIDEO_SAVE_DIR, f"{number:05d}.avi")):
+            return False
+        self.next_video_number = number
+        return True
 
     def set_source(self, source: str) -> bool:
         """Set the video source and initialize capture."""
@@ -194,6 +216,9 @@ class VideoManager:
         
     def get_next_video_number(self) -> int:
         """Get and increment the next video number."""
+        # Never a number that is already on disk, whatever put it there.
+        while os.path.exists(os.path.join(VIDEO_SAVE_DIR, f"{self.next_video_number:05d}.avi")):
+            self.next_video_number += 1
         number = self.next_video_number
         self.next_video_number += 1
         return number
