@@ -1,0 +1,44 @@
+# Training settings (uapd train --config), not a detector profile.
+# The box model of train-boxes-ltsn-synth.toml (lens flares, total darkness, the
+# sun, the no-feed screen) with live night frames added as total darkness
+# (16 December 2026). Started with profiles/train-boxes-ltsn-night.sh.
+#
+# Why: the runs before this learned total darkness from one clean clip
+# (sample_6_clean_darkness). The live night feed is noisy, and on it the same
+# recipe called darkness on 59 of 60 frames at one epoch and 5 of 60 at the
+# next, while the validation score stayed at 0.99: no validation frame was live
+# darkness, so the score could not tell those epochs apart.
+#
+# data/night-td/frames holds 42 stills (15 frames each) from the noisy
+# false-positive captures of 13 and 14 December, labelled td for the whole
+# frame. The 30 of 13 December are trained on; the 12 of 14 December are held
+# out whole, with the no-feed chunk, so the score now sees darkness and the
+# no-feed screen on footage the model has not trained on.
+kind = "rcnn-boxes"
+classes = ["lf", "td", "sun", "nofeed"]
+
+val_folders = [
+  "data/collected/frames/20261207-212106_f0041",
+  "20261214-004719-capture00776_f0152",
+  "20261214-020821-capture00385_f0153",
+  "20261214-033727-capture00806_f0153",
+  "20261214-034800-capture00826_f0165",
+  "20261214-051057-capture00858_f0152",
+  "20261214-051617-capture00878_f0152",
+  "20261214-064305-capture00908_f0186",
+  "20261214-065152-capture00928_f0152",
+  "20261214-082532-capture00959_f0183",
+  "20261214-082801-capture00979_f0192",
+  "20261214-094718-capture01011_f23775",
+  "20261214-173311-capture01267_f0211",
+]
+val_folders_and_split = true
+val_split = "random"
+val_fraction = 0.05
+hflip = true
+vflip = true
+
+epochs = 40
+patience = 4
+# Every epoch's weights are kept, so each can be tried on live footage.
+keep_epochs = true

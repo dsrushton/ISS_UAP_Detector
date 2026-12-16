@@ -4,6 +4,92 @@ One entry per training run of the box model, newest first. Start a run with
 `profiles/train-boxes-ltsn.sh`; its settings are in `profiles/train-boxes-ltsn.toml`.
 Add `--check` to see the data without training.
 
+## Run 4 (16 December 2026): `models/20261216-130154-yolo-boxes`
+
+**Idea:** Run 3 as a YOLO box model, which is several times faster in the
+detector. Start with `profiles/train-boxes-ltsn-night-yolo.sh` (settings in
+`profiles/train-boxes-ltsn-night-yolo.toml`): Run 3's folders and held-out
+stills, Run 2's model and settings.
+
+**Result:** stopped by hand after epoch 11, once the score was level (box mAP50
+0.976 at epoch 5 and 0.976 at epoch 11; mAP50-95 still creeping up, 0.75 to
+0.85). The trainer writes no manifests when it is interrupted, so they were
+written afterwards with the same fields; ultralytics' own copies are still in
+`yolo/weights`. The run record says "failed" for the same reason.
+
+On the live footage of Run 3's table, `epoch-11.pt` with lf 0.6, td 0.25
+(`epoch-11.thresholds.json`):
+
+| Model | Dark frames stopped (of 317) | Brighter frames stopped (of 141) | No-feed chunk (of 50) | Planted objects called a flare (of 1,597) | Flare frames found (of 14) | Time per frame |
+|---|---|---|---|---|---|---|
+| Run 3 epoch 4, lf 0.9 | 307 | 4 | 50 | 11 | 14 | 65 ms |
+| Run 4 epoch 11, lf 0.6 | 311 | 1 | 50 | 2 | 13 | 12 ms |
+
+**Points to keep in mind**
+
+1. Its flare scores run lower than the Faster R-CNN's: nothing scores above
+   0.9. Under about 0.5 it sometimes draws one flare box across the whole
+   width of a flare scene (epoch 10 more than epoch 11); at 0.6 epoch 11 has
+   none on these frames.
+2. Darkness varies little by epoch here too: 317, 309, 310 and 311 of 317 at
+   epochs 5, 8, 10 and 11.
+3. The sun is its weak class, as for Run 3: none of the 2025 model's 5 sun
+   frames, and 7 others.
+4. Not yet run in the detector, and not through the gate.
+
+Run 3 itself was stopped by hand after epoch 8 (scores 0.9851, 0.9939, 0.9944,
+0.9897, 0.9954, 0.9879, 0.9940, 0.9906): level since epoch 2.
+
+## Run 3 (16 December 2026): `models/20261216-110700-rcnn-boxes`
+
+**Idea:** total darkness that holds on the live night feed. The model in use
+(the 10 December run, `models/20261210-145614-rcnn-boxes`, the settings of
+`train-boxes-ltsn-synth.toml`) stopped on 0 of 60 dark live frames; Run 1 on 55,
+Run 1b on 59 at epoch 2 and 5 at epoch 3. Every run had learned darkness from
+one clean clip (`sample_6_clean_darkness`), the live night feed is noisy, and no
+validation frame was live darkness, so the score (0.99 throughout) could not
+tell a good epoch from a bad one.
+
+Start with `profiles/train-boxes-ltsn-night.sh` (settings in
+`profiles/train-boxes-ltsn-night.toml`).
+
+| | |
+|---|---|
+| Data | as the 10 December run (Run 1's folders and `data/synth/train`), and `data/night-td/frames` |
+| `data/night-td/frames` | 42 stills, 15 frames each, from the noisy night captures of 13 and 14 December, labelled td for the whole frame. Chosen where the 2025 model called darkness and the mean grey is under 15; checked on a contact sheet and marked ok by Claude, not by a person |
+| Validation | the 12 stills of 14 December and the no-feed chunk held out whole, and a twentieth of every other folder |
+| Other | as Run 1; the weights of every epoch are kept |
+
+**Result, scored on live footage** (one frame of each collected chunk, the
+clips in `footage/`, the held-out no-feed chunk and the held-out planted clips;
+no labels, so darkness is "a td box over 0.4 of the frame on a night-capture
+frame with mean grey under 20", and about a tenth of those frames come from
+chunks a training still was cut from):
+
+| Model | Dark frames stopped (of 317) | No-feed chunk (of 50) | Planted objects called a flare (of 1,597) | Flare frames found (of 14) |
+|---|---|---|---|---|
+| 2025 model, lf 0.99 | 307 | 50 | 321 | 12 |
+| Run 1, lf 0.99 | 290 | 50 | 421 | 14 |
+| 10 December run, lf 0.4 | 0 | 50 | 0 | 14 |
+| Run 2 (YOLO), lf 0.4, td 0.08 | 197 | 50 | 408 | 14 |
+| Run 3 epoch 4, lf 0.9 | 307 | 50 | 11 | 14 |
+
+Epochs 1 to 5 of Run 3 stop on 307, 316, 312, 307 and 315 of the 317: darkness
+no longer depends on the epoch. `epoch-04.pth` is the one to try
+(`epoch-04.thresholds.json`: lf 0.9, sun 0.5). Below about 0.9 some epochs put
+one large flare box over the empty space above the Earth's limb (epoch 4 the
+least); at 0.9 epoch 4 has none.
+
+**Points to keep in mind**
+
+1. It calls darkness on a few dim frames with a lit station in them (4 to 7 of
+   141 brighter frames; the 2025 model on 4). No live frame of that kind is in
+   training as "not darkness".
+2. The sun is found on fewer frames than the 2025 model finds it (2 of its 5).
+3. Flares have no labelled live frames to score against; the flare column is
+   "frames where most of the models see one".
+4. Not yet run in the detector, and not through the gate.
+
 ## Run 1b (8 December 2026): `models/20261208-141520-rcnn-boxes`
 
 Run 1 again with the same settings and seed, keeping the weights of every epoch
