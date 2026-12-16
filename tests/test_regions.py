@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
 from uapd.config import RegionConfig
 from uapd.framestate import frame_state
-from uapd.pipeline import STATE_DARK, STATE_NO_SPACE, STATE_NOFEED, STATE_OK, PipelineError, Region
+from uapd.pipeline import (
+    STATE_DARK,
+    STATE_FLARES,
+    STATE_NO_SPACE,
+    STATE_NOFEED,
+    STATE_OK,
+    PipelineError,
+    Region,
+)
 from uapd.regions.rcnn import CLASS_NAMES, RcnnRegionModel, select_regions
 
 SHAPE = (720, 939)
@@ -62,6 +72,17 @@ def test_darkness_needs_a_large_td_region():
     state, notes = _state(space, large)
     assert state == STATE_DARK
     assert notes == {"darkness_area_ratio": 0.5}
+
+
+def test_enough_lens_flares_stop_the_search():
+    space = Region("space", (0, 0, 939, 720), 0.9)
+    flares = [Region("lf", (10 * i, 0, 10 * i + 8, 8), 0.95) for i in range(5)]
+    assert _state(space, *flares[:4])[0] == STATE_OK
+    assert _state(space, *flares) == (STATE_FLARES, {"lens_flares": 5})
+    never = dataclasses.replace(RegionConfig(), max_lens_flares=0)
+    assert frame_state([space, *flares], SHAPE, never)[0] == STATE_OK
+    # Darkness and the no-feed screen are said first.
+    assert _state(space, *flares, Region("nofeed", (0, 0, 10, 10), 0.5))[0] == STATE_NOFEED
 
 
 def test_two_models_combined_each_supply_their_classes():

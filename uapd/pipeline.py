@@ -16,6 +16,7 @@ STATE_OK = "ok"
 STATE_DARK = "dark"
 STATE_NOFEED = "nofeed"
 STATE_NO_SPACE = "no_space"
+STATE_FLARES = "flares"
 STATE_ERROR = "error"
 
 

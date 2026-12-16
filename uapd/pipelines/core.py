@@ -64,7 +64,7 @@ from uapd.tracking import Tracker
 NOT_SPACE = ("earth", "iss")
 # Region settings that can be changed on a running detector, with the candidate
 # settings (``CorePipeline.set_candidates``).
-REGION_SETTINGS = ("darkness_area_threshold",)
+REGION_SETTINGS = ("darkness_area_threshold", "max_lens_flares")
 
 
 class CorePipeline:
@@ -127,7 +127,8 @@ class CorePipeline:
 
         ``darkness_area_threshold`` of the region settings can be changed the same
         way: the share of the frame a total-darkness region must cover to stop
-        the search (1.0 or more: it never does).
+        the search (1.0 or more: it never does). So can ``max_lens_flares``: the
+        number of lens flares that stops it (0: they never do).
 
         Returns the changes as stored. The config is replaced, not edited, so
         ``describe`` and the fingerprint follow. It is for trying settings on a
@@ -147,6 +148,8 @@ class CorePipeline:
             raise PipelineError("morph_kernel_size must be at least 1")
         if stored.get("darkness_area_threshold", 0.0) < 0:
             raise PipelineError("darkness_area_threshold must not be negative")
+        if stored.get("max_lens_flares", 0) < 0:
+            raise PipelineError("max_lens_flares must not be negative")
         of_regions = {k: v for k, v in stored.items() if k in REGION_SETTINGS}
         of_candidates = {k: v for k, v in stored.items() if k not in REGION_SETTINGS}
         self.config = dataclasses.replace(

@@ -144,7 +144,7 @@ Each milestone ends in something runnable and verifiable without a display.
 - Deliberate differences from V1, to be judged in that check:
   - Contrast is now object minus a real background ring, so it reads up to about 10 lower than V1's (the ring lies in dark space, at or below `dark_region_threshold`). Objects with brightness 23–33 that V1 accepted can fail `min_contrast = 23`.
   - No limit of 2 accepted candidates per frame; up to `max_candidates` (200) are measured.
-  - Three or more lens flares do not stop the search. The flare count is recorded per frame; candidates overlapping a flare box are still rejected. The rule is decided in M2.
+  - Until 16 December 2026 lens flares did not stop the search. Since then `regions.max_lens_flares` or more in a frame do (5 by default, 0 = never; frame state `flares`). The flare count is recorded per frame; candidates overlapping a flare box are still rejected.
   - Regions run in step with the frames (first frame, then every `cycle_frames`) rather than in a background thread. The async worker returns with the live runtime in M2.
   - `regions.max_boxes` is applied (best 10 regions); V1 never applied `MAX_RCNN_BOXES`.
   - Frame state still comes from the region model (`td`, `nofeed`); the histogram check waits for footage to tune it on.

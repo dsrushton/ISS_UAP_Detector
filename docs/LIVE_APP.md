@@ -27,13 +27,14 @@ A small floating window that opens beside the detector. It has three parts.
 
 - The numbers: smallest size, smallest area, how much brighter than its surroundings, least and most brightness, how bright the sky just around it may be, how dark sky must be to be searched, distance from the top edge, and the two sky-noise numbers.
 - The tick boxes: filter lens flares, reject sky noise, reject fixed spots.
+- The lens-flare line ends in a number: that many flares or more in a frame stop detection (5 unless a profile says otherwise; 0 means flares never stop it). While it holds, the left picture says "Detection paused" and the count.
 - One more row decides when darkness stops detection: a tick box and a percentage. Ticked, detection stops when a "total darkness" region covers more than that share of the picture. Unticked, darkness never stops it.
 
 Changes in this part are used from the next frame, but they are **not saved anywhere**. Closing the detector loses them. To keep a setting, put it in a profile (a `.toml` file) and name that in the Detect page's profile field. So that a capture can always be explained, each event file lists the values in force under `candidate_settings`.
 
 **3. Test.** A box (also F8) that holds the first test frame on screen.
 
-For someone changing the code: the control panel hands changes to the detector through `PanelLink.settings`, and `CorePipeline.set_candidates` applies them. `regions.darkness_area_threshold` is the one region setting it accepts; everything else it takes is a candidate setting. The window is asked to float (Hyprland). The pilot (`uapd pilot`) cannot reach the control panel, because it lives in the detector's process, not the app's.
+For someone changing the code: the control panel hands changes to the detector through `PanelLink.settings`, and `CorePipeline.set_candidates` applies them. `regions.darkness_area_threshold` and `regions.max_lens_flares` are the two region settings it accepts; everything else it takes is a candidate setting. The window is asked to float (Hyprland). The pilot (`uapd pilot`) cannot reach the control panel, because it lives in the detector's process, not the app's.
 
 ## The tests
 

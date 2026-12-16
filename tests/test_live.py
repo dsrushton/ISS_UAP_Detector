@@ -213,6 +213,13 @@ def test_the_share_of_darkness_that_stops_detection_can_be_changed(detector):
     assert detector.settings_made["darkness_area_threshold"] == 0.1
 
 
+def test_the_number_of_flares_that_stops_detection_can_be_changed(detector):
+    detector.settings.put({"max_lens_flares": 8})
+    detector.process_frame(feed(), crop_left=LEFT, crop_right=RIGHT)
+    assert detector.pipeline.config.regions.max_lens_flares == 8
+    assert detector.settings_made["max_lens_flares"] == 8
+
+
 def test_the_panels_darkness_fields_stand_for_a_share_of_the_picture():
     from uapd.framestate import frame_state
     from uapd.pipeline import STATE_DARK, STATE_OK, Region

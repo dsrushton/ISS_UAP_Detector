@@ -250,6 +250,11 @@ class DisplayManager:
             # Check for no feed case
             if 'nofeed' in self.latest_detections.rcnn_boxes:
                 return self.create_debug_message_view("No \"Space\" regions to analyze currently\n\nTry back soon\n\n\n\nStream Interrupted")
+
+            # Too many lens flares (V2: uapd.framestate, regions.max_lens_flares)
+            metadata = getattr(self.latest_detections, 'metadata', None) or {}
+            if metadata.get('flares_stop_detection'):
+                return self.create_debug_message_view(f"Detection paused\n\nTry back soon\n\n\n\n{metadata.get('lens_flares', 'Too many')} lens flares")
                 
         # Check if space_data is missing or empty (no space boxes to process)
         if not space_data:

@@ -30,7 +30,7 @@ from uapd import __version__
 from uapd.config import Config
 from uapd.eval.headless import _git_commit
 from uapd.events import EventLog
-from uapd.pipeline import STATE_DARK, STATE_NOFEED, FrameResult, PipelineError
+from uapd.pipeline import STATE_DARK, STATE_FLARES, STATE_NOFEED, FrameResult, PipelineError
 from uapd.pipelines.core import CorePipeline, build_core_pipeline
 from uapd.runtime import rawclips
 from uapd.runtime.rawclips import RawClips
@@ -230,6 +230,8 @@ class CoreDetector:
         out = self._results_class(frame_number=count, rcnn_boxes=boxes, rcnn_scores=scores)
         out.darkness_detected = result.state == STATE_DARK
         out.metadata = {"test_frame": is_test_frame, **result.notes}
+        # The window says so in place of the search picture (legacy/SOD_Display.py).
+        out.metadata["flares_stop_detection"] = result.state == STATE_FLARES
         if outlines:
             # Regions of a segmentation model: the window draws these shapes in place
             # of the rectangles (see draw_with_outlines). A box model leaves this out

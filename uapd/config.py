@@ -57,7 +57,11 @@ class RegionConfig:
     max_boxes: int = 10
     # A total-darkness region covering more of the frame than this stops the search.
     darkness_area_threshold: float = 0.4
-    max_lens_flares: int = 3
+    # This many lens flares or more in a frame stop the search: a storm of flares
+    # is too abstract to pick objects out of. 0 = flares never stop it. The count
+    # is of the regions kept, so it cannot pass max_boxes. 5 suits the box model
+    # of 16 December 2026, which boxes about 5 flares where the 2025 model boxed 2.
+    max_lens_flares: int = 5
     # How frames are prepared for the region model: "auto" follows the model's
     # manifest (weights with no manifest are the V1 weights and get V1's input).
     # Naming a mode overrides it: "rgb-normalized" runs the V1 weights on the input

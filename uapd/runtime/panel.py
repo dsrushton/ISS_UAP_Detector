@@ -18,7 +18,9 @@ Three sections:
   spots" box does the same for the fixed-spot gate (``uapd.fixedspots``). The
   total-darkness box and its number are ``RegionConfig.darkness_area_threshold``:
   how much of the picture a total-darkness region must cover to stop detection,
-  as a percentage; unticked, total darkness never stops it.
+  as a percentage; unticked, total darkness never stops it. The number on the
+  lens-flare line is ``RegionConfig.max_lens_flares``: that many flares or more
+  in a frame stop detection; 0, flares never stop it.
 * Test: holds the first test frame on screen for as long as the box is ticked,
   so a setting can be changed and its effect on one picture seen.
 
@@ -81,6 +83,10 @@ SWITCHES = (
     ("fixed_gate", "Reject fixed spots (hot pixels: bright in one place for 10 s or more)"),
 )
 
+
+FLARES = "max_lens_flares"
+FLARES_SAYS = "stops detection"
+FLARES_MOST = 50
 
 DARKNESS = "darkness_area_threshold"
 DARKNESS_OFF = 1.0  # a region covers at most the whole picture, never more
@@ -167,6 +173,7 @@ def live_panel(
     link = link or PanelLink()
     start_values = dataclasses.asdict(config.candidates)
     start_values[DARKNESS] = config.regions.darkness_area_threshold
+    start_values[FLARES] = config.regions.max_lens_flares
 
     def read() -> list[ModelThresholds]:
         return model_thresholds(weights, config.regions, second_weights or None)
@@ -219,9 +226,22 @@ def live_panel(
             row = len(NUMBERS)
             for name, says in SWITCHES:
                 var = tk.BooleanVar(value=bool(start_values[name]))
-                ttk.Checkbutton(frame, text=says, variable=var, command=self._apply_settings).grid(
-                    row=row, column=0, columnspan=2, sticky="w"
+                line = ttk.Frame(frame)
+                line.grid(row=row, column=0, columnspan=2, sticky="ew")
+                ttk.Checkbutton(line, text=says, variable=var, command=self._apply_settings).pack(
+                    side="left"
                 )
+                if name == "filter_lf":
+                    # The same line goes on: "<number> stops detection".
+                    self._flares = tk.StringVar(value=str(start_values[FLARES]))
+                    ttk.Label(line, text=FLARES_SAYS).pack(side="right")
+                    box = ttk.Spinbox(
+                        line, from_=0, to=FLARES_MOST, textvariable=self._flares, width=4,
+                        command=self._apply_settings,
+                    )  # fmt: skip
+                    box.pack(side="right", padx=(8, 4))
+                    box.bind("<Return>", lambda _e: self._apply_settings())
+                    box.bind("<FocusOut>", lambda _e: self._apply_settings())
                 self._switches[name] = var
                 row += 1
             stops, percent = darkness_fields(start_values[DARKNESS])
@@ -263,6 +283,14 @@ def live_panel(
             for name, _ in SWITCHES:
                 shown[name] = bool(self._switches[name].get())
             try:
+                flares = int(float(self._flares.get()))
+            except ValueError:
+                flares = None
+            if flares is None or not 0 <= flares <= FLARES_MOST:
+                flares = self._applied[FLARES]
+            self._flares.set(str(flares))
+            shown[FLARES] = flares
+            try:
                 percent = int(float(self._td_percent.get()))
             except ValueError:
                 percent = None
@@ -284,6 +312,7 @@ def live_panel(
                 self._numbers[name].set(f"{start_values[name]:g}")
             for name, _ in SWITCHES:
                 self._switches[name].set(bool(start_values[name]))
+            self._flares.set(str(start_values[FLARES]))
             stops, percent = darkness_fields(start_values[DARKNESS])
             self._td_stops.set(stops)
             self._td_percent.set(str(percent))
