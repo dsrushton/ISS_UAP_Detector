@@ -1,6 +1,6 @@
 # ISS UAP Detector V2.0 — rewrite plan
 
-Status: M0 built; M1 onward planned. Branch: `v2.0` (cut from `dev` at `3d46021`). Merged into `main` on 15 December 2026; the V1 `main` is kept as the branch `legacy-v1` and the tag `v1.0`.
+Status: M0 built; M1 onward planned. Branch: `v2.0` (cut from `dev` at `3d46021`). Merged into `main` on 15 December 2026; the V1 `main` is kept as the branch `legacy-v1` and the tag `v1.0`. The `dev` branch was deleted on 16 December 2026; where this plan says `dev`, read the commit `3d46021`, which is in the history of `main`.
 Source of the design: the "Self-improving UAP detection system architecture" discussion, mapped onto the V1 code as it stands on `dev`.
 
 ## 1. What V2 is

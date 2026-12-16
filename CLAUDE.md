@@ -40,7 +40,7 @@ Three rules from the plan that govern every change:
   - `timing.py` — the tally of what took how long (each frame, its candidate search, each run of each region model) that the pipeline and the models add to; the live app's performance report (`logs/perf_*.log`) and `run.timings_ms` of an eval report are made from it; the live report also gives the work of a frame by what the region models were doing meanwhile (none running, one running in the background, run inside the frame).
   - `synth.py` — synthetic objects (the gate's tripwire): `plant_clip` writes a video with moving dots, ovals and streaks planted on its sky and a truth file beside it; `score` says how many of them an eval report found and what stopped the rest; `plant_folder` copies a folder of labelled frames with objects planted in its space and the labels unchanged (a draft), for training a region model not to take small bright things for lens flares. Objects are drawn on sky only, so the station hides them. Sky is dark sky by brightness, which on night footage takes in the dark Earth and an unlit station; `uapd synth clip --weights ... [--second-weights ...]` plants only in the sky those region models have the detector search (`plant_clip(searched=...)`, recorded in the truth file as `sky_searched_by`). Use it for night clips, or the score counts objects nobody searched for as missed. Clips for scoring (`footage/synth`) and folders for training (`data/synth/train`) come from different footage and are kept apart
   - `cli.py` — the `uapd` command
-- `legacy/` — the V1 live app, with the July 2026 patch set applied (scale fix, 3-point contour minimum, working lens-flare guard, truthful `area`, dead-code cleanup). It is the app that runs day to day until V2 has a live runtime, and the baseline `uapd eval --pipeline legacy-v1` compares against. The original unpatched V1 is on `dev` and on `legacy-v1` (tag `v1.0`), which is `main` as it was before V2 replaced it. New work still goes in `uapd/`.
+- `legacy/` — the V1 live app, with the July 2026 patch set applied (scale fix, 3-point contour minimum, working lens-flare guard, truthful `area`, dead-code cleanup). It is the app that runs day to day until V2 has a live runtime, and the baseline `uapd eval --pipeline legacy-v1` compares against. The original unpatched V1 is the commit `3d46021` in this history (the last V1 commit of the old `dev` branch, where V2 was cut from); `legacy-v1` (tag `v1.0`) is `main` as it was before V2 replaced it, four V1 commits earlier. New work still goes in `uapd/`.
 - `tests/` — pytest suite
 - `docs/V2_PLAN.md` — architecture, data model, milestones, open decisions
 
@@ -105,7 +105,7 @@ The three branches of the app stay separable. To work on one, read only its fold
 
 ## Known V1 behaviour (do not port)
 
-Fixed in `legacy/` by the July 2026 patch set, still present on `dev`:
+Fixed in `legacy/` by the July 2026 patch set, still present in unpatched V1 (commit `3d46021`, branch `legacy-v1`):
 
 - Candidates were measured on a 0.6× image but checked against full-scale thresholds, so the real minimum object size was about 8 px, not 5.
 - A candidate needed at least 10 contour points, which rejected small and square-edged objects.
