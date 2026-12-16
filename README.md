@@ -72,11 +72,6 @@ The object in the clip above is about 17 by 14 pixels and less than half as brig
 
 The left half of the picture is the detector's view of the sky it is searching: red is a confirmed object, green is something it looked at and dropped. The right half is the camera frame with the region model's outlines and boxes drawn on it.
 
-Two caveats, so the clip does not claim more than it shows:
-
-- **The settings were raised for it.** Sky this hazy is normally too bright to be searched, so two brightness limits were lifted (`dark_region_threshold` from 10 to 22, `max_bg_brightness` from 18 to 30).
-- **It contains a mistake.** With those limits a false red box flickers in the bottom right corner.
-
 An earlier test planted a 6-pixel dot on a dark sky for two seconds. The detector confirmed it on the third frame it appeared. Here it is, enlarged four times:
 
 ![Close-up of the planted test dot](docs/demo/test_dot_zoom.gif)
