@@ -4,8 +4,6 @@ A region model looks at a frame and marks what is where: space, the Earth, the s
 
 Code: `uapd/regions/`. Training is in `uapd/train/` and described in [APP.md](APP.md).
 
-A word on names: in this project "panel" alone is ambiguous. The class `panel` is a **solar panel**. The window with sliders is the **control panel** ([LIVE_APP.md](LIVE_APP.md)).
-
 ## The kinds: boxes (two networks), outlines, pixel by pixel
 
 Which kind a weights file is comes from the manifest beside it (`regions/__init__.py`, `regions.load_region_model`).

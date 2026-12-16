@@ -28,8 +28,6 @@ This file is the short version. Read the doc for the part you are working on.
 
 `legacy/` is the V1 live app with the July 2026 patch set applied (scale fix, 3-point contour minimum, working lens-flare guard, truthful `area`, dead-code cleanup). The live app still uses its window, recorder and restream, and `uapd eval --pipeline legacy-v1` uses it as the baseline. New work goes in `uapd/`. The original unpatched V1 is the commit `3d46021` in this history; the branch `legacy-v1` (tag `v1.0`) is `main` as it was before V2 replaced it, four V1 commits earlier.
 
-**"Panel" means two things here. Always write which.** The *control panel* is the live app's window of sliders and settings. A *solar panel* is something on the station, and `panel` is the region class for it.
-
 ## Commands
 
 ```bash
