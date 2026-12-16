@@ -18,8 +18,6 @@ Training the models answered it. To teach a model what to ignore, I had to label
 
 What makes it worth building anyway is the problem itself. Finding something rare, that you have no examples of, in a stream where nearly every alert is false, is the same hard problem a self-driving car or any watching camera faces. The ISS feed is a free, always-on, moderately hard case of it.
 
-The goal is to take what I learn here to a camera I control, such as one on a turret, where the camera's own quirks are known and it can look again to confirm.
-
 ## How it works
 
 1. **Read the scene.** A region model marks out space, the Earth, the station, the sun and lens flares on each frame. Only space is searched.
