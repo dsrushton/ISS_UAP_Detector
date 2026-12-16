@@ -1,0 +1,10 @@
+# The panel's start values for looking at the two new gates on the night side
+# (14 December 2026): both on, and total darkness never stops detection.
+# A trial, not through the gate. Clear the Detect page's profile field to go
+# back to the defaults.
+[candidates]
+noise_gate = true
+fixed_gate = true
+
+[regions]
+darkness_area_threshold = 1.0

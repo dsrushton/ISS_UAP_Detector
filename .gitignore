@@ -33,3 +33,29 @@ env/
 # Line endings
 *.orig
 *~ 
+youtube_config.py
+
+# YouTube API credentials and tokens
+client_secrets.json
+youtube_token.json
+youtube_stream_id.json
+
+# V2
+.venv/
+*.pth
+.pytest_cache/
+.ruff_cache/
+reports/
+Detections/
+
+# Local footage for uapd eval
+footage/
+
+# Training runs (uapd train)
+models/
+
+# Local training data built by uapd masks
+data/
+
+# Pretrained weights that ultralytics downloads into the working folder
+/*.pt

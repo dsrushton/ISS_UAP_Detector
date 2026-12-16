@@ -1,0 +1,29 @@
+# A detector profile from uapd tune (10 December 2026): a challenger, not a default.
+# Use it with: uapd run --profile profiles/brightness-synth.toml
+#
+# One change: the contrast an object needs over its background, 23 -> 18.
+# Measured with the outline model models/20261208-112555-yolo-seg/best.pt and the
+# box model models/20261208-141520-rcnn-boxes/epoch-03.pth, on clips with planted
+# objects (uapd synth clip; 24 objects in each, 15 seconds each):
+#
+#                       planted objects found      tracks of other things
+#   min_contrast        tuning    held-out         tuning    held-out
+#   23 (default)        68/120    73/120           1         2
+#   18 (this profile)   74/120    78/120           3         4
+#   15                  75/120    81/120           15        21
+#   12                  77/120    82/120           35        37
+#
+# tuning = footage/synth/tune, held-out = footage/synth/held (other stretches of
+# the same five recordings, other objects). Every extra track of other things was
+# in the night-side recording (live_night_20261127); the other four scenes had
+# none at 18 or 15.
+#
+# uapd tune itself keeps a setting only when it makes no more tracks of other
+# things, and by that rule it kept the default. 18 is the step before those
+# tracks multiply; whether five or six more faint objects are worth two more
+# tracks per 75 seconds of night-side footage is a person's call.
+#
+# The other brightness gates changed nothing (max_bg_brightness 23-60,
+# max_object_brightness 200-250) or made it worse (min_object_brightness 6, 8, 14).
+[candidates]
+min_contrast = 18

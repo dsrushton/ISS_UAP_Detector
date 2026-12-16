@@ -1,0 +1,41 @@
+# Training settings (uapd train --config), not a detector profile.
+# Outline model for space, earth and the station only. Started with
+# profiles/train-outlines-sei.sh, which lists the folders; runs are noted in
+# docs/OUTLINE_RUNS.md.
+#
+# lf, td, sun and nofeed are left to the box model (the second model in the
+# detector), so their labels are dropped here. Panels are trained as part of the
+# station: the detector only rules both out, never searches them.
+kind = "yolo-seg"
+classes = ["space", "earth", "iss"]
+# Pieces of one class that touch are trained as one outline.
+merge_touching = true
+
+# Two folders are held out whole and never trained on: they show how new footage
+# fares. A twentieth of the frames of every other folder, picked at random, are
+# validation too: they have near copies in training, so they show fit. Nothing
+# in validation is flipped. Training frames are flipped at random, left-right
+# and top-bottom.
+val_folders = [
+    "data/collected/frames/20261207-220906_f0031",
+    "data/masks-jan/sample_9-11/frames_1",
+]
+val_folders_and_split = true
+val_split = "random"
+val_fraction = 0.05
+hflip = true
+vflip = true
+
+# A small, simple data set: stop soon after it stops improving.
+epochs = 40
+patience = 6
+batch_size = 8
+workers = 8
+# As every outline run so far: ultralytics picks the optimizer and learning rate.
+optimizer = "auto"
+mosaic = 1.0
+
+[aliases]
+Earth_broad = "earth"
+panel = "iss"
+panels = "iss"

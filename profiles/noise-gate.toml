@@ -1,0 +1,24 @@
+# The sky-noise gate turned on (uapd.candidates.sky_noise): a challenger, not a default.
+# Use it with: uapd run --profile profiles/noise-gate.toml
+# or tick "Reject sky noise" on the live control panel.
+#
+# Scored on 14 December 2026 with models/20261211-153258-pixel-seg/best.pth and
+# models/20261210-145614-rcnn-boxes/best.pth on the ten planted clips
+# (footage/synth/held and footage/synth/tune; 24 objects each; reports in
+# reports/noise-gate), noise_peak_sigmas 15, everything else default:
+#
+#                          planted objects found    tracks of other things
+#                          off        on            off       on
+#   eight day/limb clips   156/192    156/192       16        14
+#   held/night.s25         15/24      12/24         46        41
+#   tune/night.s5          16/24      13/24         60        18
+#
+# It does not pass the gate: on the two night-side clips it loses the three
+# faint planted objects of each (peak under 60, which is where that sky's own
+# noise reaches). The other eight clips are unchanged object for object.
+#
+# On raw clips of the live captures of 13 December 2026 (00355-00378, panel
+# settings of that day), on: the bright point of 00368 tracked for 299 of 304
+# frames (off: 3-4 frames), and no track of noise in 355, 365, 367, 368, 378.
+[candidates]
+noise_gate = true
