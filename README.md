@@ -4,6 +4,8 @@ Watches the International Space Station's live video feed for small bright objec
 
 Almost everything that shows up in that sky has an ordinary cause: lens flares, ice and debris, the edge of a solar panel, noise from the camera itself. So the detector is built as a rejector rather than a finder. It learns what the ordinary things look like, sets them aside, and saves what is left for a person to review.
 
+The aim is a detector that improves itself: every capture a person reviews becomes a labelled example, the examples train better models, and a better model means fewer false captures the next time round. Each step of that loop works today, with a person starting each one. Closing the loop so that it runs on its own is what version 2 is building towards.
+
 ![A planted test object tracked through sunrise haze](docs/demo/sunrise_planted.gif)
 
 *A test, not a real sighting: the small grey object drifting down beside the sun was painted into a recorded clip to check that the detector follows it. More on this clip [below](#about-the-demo-clip).*
@@ -76,6 +78,8 @@ An earlier test planted a 6-pixel dot on a dark sky for two seconds. The detecto
 ## Status
 
 Version 2.0 is in active development. Detection, tracking, capture, labelling and training all work. The current effort is cutting false captures, mainly from camera noise on the night side, without losing real objects.
+
+What is not automatic yet is the self-improving loop: reviewing captures, retraining and deciding whether a new model is better are each started by hand.
 
 - [docs/V2_PLAN.md](docs/V2_PLAN.md) has the design, the milestones and the open decisions.
 - [CLAUDE.md](CLAUDE.md) is the working brief for anyone, human or AI assistant, changing the code: where each part lives, the conventions, and the full list of commands.
