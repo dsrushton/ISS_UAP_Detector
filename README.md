@@ -1,72 +1,85 @@
 # ISS UAP Detector
 
-## V2.0 (in progress, on `main`)
+Watches the International Space Station's live video feed for small bright objects against the black of space, and records the ones it cannot explain.
 
-V2 rebuilds the detector as a self-improving system: detections become reviewable events, reviews become a labelled stockpile of prosaic look-alikes, and retrained filters are promoted only when they pass an evaluation gate. The plan is in [docs/V2_PLAN.md](docs/V2_PLAN.md).
+Almost everything that shows up in that sky has an ordinary cause: lens flares, ice and debris, the edge of a solar panel, noise from the camera itself. So the detector is built as a rejector rather than a finder. It learns what the ordinary things look like, sets them aside, and saves what is left for a person to review.
 
-What exists so far (milestones M0 and M1):
+![A planted test object tracked through sunrise haze](docs/demo/sunrise_planted.gif)
 
-- `uapd/` package with a typed config object and a pipeline interface
-- `uapd eval`, a headless harness that runs a pipeline over a video file or a folder of frames and writes detections and metrics to JSON
-- An adapter that runs the V1 detector through the harness as the baseline
-- The V2 core pipeline: the V1 region model, then a candidate generator that measures at full resolution and reports every rejected candidate with the gates it failed
+*A test, not a real sighting: the small grey object drifting down beside the sun was painted into a recorded clip to check that the detector follows it. More on this clip [below](#about-the-demo-clip).*
 
-- A temporal layer: detections are linked into tracks, and only a track seen on three frames counts, which drops one-frame flashes such as cosmic ray hits
-- `uapd run`, the live app: V2 detection behind the existing window, recording and YouTube restream, writing a JSON data file beside each recording
+## How it works
 
-- `uapd app`, a point-and-click window with three branches: Detect / Broadcast, Relabel captures (collect chunks of the live feed and label stills from them; a viewer for labelled frames and for saved captures, with review marks and verdicts) and Retrain
-- `uapd train`, which trains the region model on labelled frames and saves each model with a manifest the detector reads
+1. **Read the scene.** A region model marks out space, the Earth, the station, the sun and lens flares on each frame. Only space is searched.
+2. **Find candidates.** Anything small and bright on dark sky is measured at full resolution. Every candidate that is turned away is recorded with the reason, so nothing is dropped silently.
+3. **Follow them over time.** Candidates are linked from frame to frame into tracks. A track has to last three frames before it counts, which removes one-frame flashes such as cosmic ray hits on the sensor.
+4. **Capture.** A confirmed track starts a recording: a video clip, stills and a data file listing what was measured and the settings in force.
+5. **Review and retrain.** Captures are reviewed and labelled in the app, and the labels are used to train better models. A newly trained model is only a challenger: it replaces the one in use only if it rejects more known junk without losing planted test objects like the one above.
+
+## What's included
+
+- **`uapd app`**, a point-and-click window with three pages:
+  - *Detect / Broadcast* runs the detector on the live feed, with an optional restream to YouTube.
+  - *Relabel* collects short clips of the feed, turns frames into stills to label, and reviews saved captures.
+  - *Retrain* trains a region model on the labelled frames.
+- **`uapd run`**, the live detector on its own, with a control panel for adjusting its settings while it runs.
+- **`uapd eval`**, which runs the detector over a recorded clip with no window and writes everything it found, and everything it rejected, to a JSON report.
+- **`uapd synth`**, which plants synthetic objects in recorded footage and scores how many the detector finds.
+- **`uapd train`**, which trains a region model and saves it with a description of how it was made. Three kinds are supported: boxes (Faster R-CNN or YOLO), outlines (YOLO), and a per-pixel model.
+
+## Getting started
+
+You need Python 3.11 or later, [uv](https://docs.astral.sh/uv/), `ffmpeg` and `yt-dlp`. An NVIDIA GPU is strongly recommended for live use.
 
 ```bash
 uv venv && uv pip install -e '.[torch,dev]'
 pytest
-# Point-and-click app (run from the repo root)
-uapd app
-# Train on labelled frames; the run goes to models/<date>-rcnn-boxes/
-uapd train --data path/to/labelled/frames --baseline best_map_model.pth
-# V2 live app (run from the repo root)
-uapd run
-# V2 core pipeline
-uapd eval path/to/clip.mp4 --weights best_map_model.pth --out reports/clip.core.json
-# V1 baseline on the same clip
-uapd eval path/to/clip.mp4 --pipeline legacy-v1 --weights best_map_model.pth --out reports/clip.v1.json
 ```
 
-### Demo: a planted test object
+The region model's weights, `best_map_model.pth`, are not in the repository. [Download them](https://drive.google.com/file/d/13C2r1YmuHA-NZSbe8CKWmUgwFjo3502_/view?usp=sharing) and put the file in the repo root.
 
-This is a test, not a real capture. A 6-pixel grey dot was painted into a recorded clip of the live feed, drifting to the right for two seconds, along with a flash lasting one camera frame. The live app (`uapd run`) ignored the flash as a transient, confirmed the dot on the third frame it was seen, boxed it in red and recorded it.
-
-![Planted test dot being tracked](docs/demo/test_dot.gif)
-
-The left half is the detector's view of the space region; the right half is the frame with the region model's boxes. The red box drops out briefly where the dot crosses a brighter patch and stops qualifying.
-
-Zoomed in four times on the dot:
-
-![Zoom on the planted test dot](docs/demo/test_dot_zoom.gif)
-
-- [Full clip (MP4)](docs/demo/test_dot.mp4)
-- [Still frame](docs/demo/test_dot.jpg)
-- [The data file saved with the recording](docs/demo/test_dot.json)
-
-## V1 (SpaceObjectDetector 1.1)
-
-The V1 application now lives in `legacy/`, with the July 2026 fixes applied (objects down to about 5 px are no longer discarded, the lens-flare guard works, saved metrics match what gated the detection). The unpatched original is on the `legacy-v1` branch (tag `v1.0`), which is `main` as it was before V2 took its place on 15 December 2026. Run it from the repo root:
+Run these from the repo root:
 
 ```bash
-pip install -r legacy/requirements.txt
-python legacy/SOD_Main.py
+# The app
+uapd app
+
+# The live detector on its own (q quits)
+uapd run
+
+# The detector on a recorded clip, with a report of what it found
+uapd eval path/to/clip.mp4 --weights best_map_model.pth --out reports/clip.json
+
+# Train a region model on labelled frames
+uapd train --data path/to/labelled/frames --baseline best_map_model.pth
 ```
 
-Download the RCNN model @ https://drive.google.com/file/d/13C2r1YmuHA-NZSbe8CKWmUgwFjo3502_/view?usp=sharing
+## About the demo clip
 
- Vastly Improved ISS Object Detector: a RCNN and 1st Principles Analysis
-![Screenshot 2025-01-10 150613](https://github.com/user-attachments/assets/fea0244c-b467-4ff7-92d5-e0dfecedeaf4)
+The object in the clip above is about 17 by 14 pixels and less than half as bright as white. It was planted in a recorded sunrise and drifts through the haze beside the sun for six seconds. The detector boxed it in red on 358 of its 360 frames.
 
-![image](https://github.com/user-attachments/assets/dfa0580f-f82e-4f63-a39a-5a5f61240a40)
+The left half of the picture is the detector's view of the sky it is searching: red is a confirmed object, green is something it looked at and dropped. The right half is the camera frame with the region model's outlines and boxes drawn on it.
 
-![image](https://github.com/user-attachments/assets/a5eda90b-5f44-4629-84fc-01938401d295)
+Two caveats, so the clip does not claim more than it shows:
 
-![image](https://github.com/user-attachments/assets/d1aa0a8e-957f-4c41-9b97-9dcf7d707bb5)
+- **The settings were raised for it.** Sky this hazy is normally too bright to be searched, so two brightness limits were lifted (`dark_region_threshold` from 10 to 22, `max_bg_brightness` from 18 to 30).
+- **It contains a mistake.** With those limits a false red box flickers in the bottom right corner.
 
-![image](https://github.com/user-attachments/assets/e631a7e3-1069-45e1-ba6c-e4435543c81b)
+An earlier test planted a 6-pixel dot on a dark sky for two seconds. The detector confirmed it on the third frame it appeared. Here it is, enlarged four times:
 
+![Close-up of the planted test dot](docs/demo/test_dot_zoom.gif)
+
+- [Full clip of the dot test (MP4)](docs/demo/test_dot.mp4)
+- [Still frame](docs/demo/test_dot.jpg)
+- [The data file saved with that recording](docs/demo/test_dot.json)
+
+## Status
+
+Version 2.0 is in active development. Detection, tracking, capture, labelling and training all work. The current effort is cutting false captures, mainly from camera noise on the night side, without losing real objects.
+
+- [docs/V2_PLAN.md](docs/V2_PLAN.md) has the design, the milestones and the open decisions.
+- [CLAUDE.md](CLAUDE.md) is the working brief for anyone, human or AI assistant, changing the code: where each part lives, the conventions, and the full list of commands.
+
+## Version 1
+
+The first version (SpaceObjectDetector 1.1), with its own README and screenshots, is on the [`legacy-v1`](https://github.com/dsrushton/ISS_UAP_Detector/tree/legacy-v1) branch.
