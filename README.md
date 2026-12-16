@@ -4,11 +4,21 @@ Watches the International Space Station's live video feed for small bright objec
 
 Almost everything that shows up in that sky has an ordinary cause: lens flares, ice and debris, the edge of a solar panel, noise from the camera itself. So the detector is built as a rejector rather than a finder. It learns what the ordinary things look like, sets them aside, and saves what is left for a person to review.
 
-The aim is a detector that improves itself: every capture a person reviews becomes a labelled example, the examples train better models, and a better model means fewer false captures the next time round. Each step of that loop works today, with a person starting each one. Closing the loop so that it runs on its own is what version 2 is building towards.
+The aim is a detector that improves itself: every capture a person reviews becomes a labelled example, the examples train better models, and a better model means fewer false captures the next time round. Each step of that loop works today, with a person starting each one, so it is close. Closing the loop so that it runs on its own is what version 2 is building towards, and there is more to come.
 
 ![A planted test object tracked through sunrise haze](docs/demo/sunrise_planted.gif)
 
 *A test, not a real sighting: the small grey object drifting down beside the sun was painted into a recorded clip to check that the detector follows it. More on this clip [below](#about-the-demo-clip).*
+
+## Why this project
+
+I started this to settle a question. Now and then small bright objects appear beside the station on the live feed, and I wanted to know what they were.
+
+Training the models answered it. To teach a model what to ignore, I had to label thousands of frames, and in doing so I learned that the objects I had been wondering about were secondary lens flares: reflections of the sun inside the camera's lens. With those explained, I don't expect this detector to capture a UFO, and I'm not sure that hunt is where I want to spend the computing time of running it around the clock.
+
+What makes it worth building anyway is the problem itself. Finding something rare, that you have no examples of, in a stream where nearly every alert is false, is the same hard problem a self-driving car or any watching camera faces. The ISS feed is a free, always-on, moderately hard case of it.
+
+The goal is to take what I learn here to a camera I control, such as one on a turret, where the camera's own quirks are known and it can look again to confirm.
 
 ## How it works
 
